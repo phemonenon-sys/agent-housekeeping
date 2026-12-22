@@ -19,7 +19,8 @@ jobs:
           - { os: windows-latest, python: "3.9" }
           - { os: windows-latest, python: "3.14" }
           # A Mac has Python 3.9 without any installation. One job for both, because Mac runners are scarce.
-          - { os: macos-latest, python: "3.14", also: /usr/bin/python3 }
+          # An Intel Mac, because GitHub cancels the job when it has no arm64 Mac (macos-latest) free.
+          - { os: macos-15-intel, python: "3.14", also: /usr/bin/python3 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
