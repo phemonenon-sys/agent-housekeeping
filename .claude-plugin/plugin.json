@@ -1,0 +1,10 @@
+{
+  "name": "housekeeping",
+  "version": "1.0.0",
+  "description": "Finds and clears what AI coding agents leave on your disk. Shows the list first, asks, and can undo.",
+  "author": { "name": "phemonenon-sys", "url": "https://github.com/phemonenon-sys" },
+  "homepage": "https://github.com/phemonenon-sys/agent-housekeeping",
+  "repository": "https://github.com/phemonenon-sys/agent-housekeeping",
+  "license": "MIT",
+  "keywords": ["disk-cleanup", "ai-agents", "claude-code", "codex", "git-worktree"]
+}

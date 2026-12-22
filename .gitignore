@@ -1,3 +1,2 @@
 __pycache__/
-/logs/
-/preview-done.txt
+.ruff_cache/

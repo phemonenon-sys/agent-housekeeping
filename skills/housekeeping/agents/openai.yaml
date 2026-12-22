@@ -1,0 +1,4 @@
+interface:
+  display_name: "Housekeeping"
+  short_description: "Clear what coding agents leave on your disk"
+  default_prompt: "Use $housekeeping to look at what my coding agents left on this disk, and ask before you clean."

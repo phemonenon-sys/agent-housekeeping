@@ -1,0 +1,13 @@
+{
+  "name": "agent-housekeeping",
+  "description": "Housekeeping for AI coding agents.",
+  "owner": { "name": "phemonenon-sys", "url": "https://github.com/phemonenon-sys" },
+  "plugins": [
+    {
+      "name": "housekeeping",
+      "source": "./",
+      "description": "Finds and clears what AI coding agents leave on your disk. Shows the list first, asks, and can undo.",
+      "category": "productivity"
+    }
+  ]
+}
