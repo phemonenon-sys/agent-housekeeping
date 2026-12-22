@@ -60,7 +60,7 @@ def main():
         fh.write(f"[housekeeping]\nprojects = {work}\n")
     assert "is off" in run("schedule", "status")
     run("schedule", "on", "--at", "04:30")
-    assert "is on: every day at 04:30." in run("schedule", "status")
+    assert "is on: every day at 04:30" in run("schedule", "status")
     worked, output = start_now()
     assert worked, output
     text = ""

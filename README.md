@@ -192,8 +192,9 @@ or `held --empty`. Run `uninstall`. Then `npx skills remove housekeeping -g -y`,
 [![test](https://github.com/phemonenon-sys/agent-housekeeping/actions/workflows/test.yml/badge.svg)](https://github.com/phemonenon-sys/agent-housekeeping/actions/workflows/test.yml)
 
 Version 1.0.0, and new. Every change is tested on Windows, macOS and Linux with Python 3.9 and 3.14. The tests also
-install real packages with npm, pnpm and yarn, switch the daily run on, let the system start it, and remove it again. If the script offers something that should
-stay, please [open an issue](https://github.com/phemonenon-sys/agent-housekeeping/issues). That is the kind of bug I
-want to hear about first.
+install real packages with npm, pnpm and yarn, switch the daily run on, let the system start it, and remove it again. If
+the script offers something that should stay, please
+[open an issue](https://github.com/phemonenon-sys/agent-housekeeping/issues). That is the kind of bug I want to hear
+about first.
 
 MIT license.

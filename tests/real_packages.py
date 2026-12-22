@@ -30,8 +30,13 @@ def run(command, folder):
 
 
 def edit(*parts):
-    with open(os.path.join(*parts), "a", encoding="utf-8") as fh:
-        fh.write("\n// a change by hand\n")
+    """Change one file. On Linux, pnpm shares each file between all projects, so the others keep the old one."""
+    file = os.path.join(*parts)
+    with open(file, encoding="utf-8") as fh:
+        text = fh.read()
+    os.remove(file)
+    with open(file, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n// a change by hand\n")
 
 
 def main(managers):
