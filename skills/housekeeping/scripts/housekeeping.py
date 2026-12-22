@@ -70,6 +70,7 @@ WORKTREE_HOMES = ["{claude}/worktrees", "{codex}/worktrees", "~/.cursor/worktree
                   "~/.windsurf/worktrees", "~/.grok/worktrees", "{data}/opencode/worktree"]
 LOG_FOLDERS = ["{cache}/claude-cli-nodejs/*/mcp-logs-*", "{cache}/claude-cli-nodejs/Cache/*/mcp-logs-*",
                "{claude}/debug", "{copilot}/logs", "{data}/opencode/log", "{data}/opencode/tool-output"]
+INSTALLERS = ["~/.cache/codex-runtimes"]  # Codex leaves codex-runtime-install-* here when an update fails
 RUNAWAY_FOLDERS = ["{temp}/claude*", "/tmp/claude-*", "{cache}/claude-cli-nodejs", "{codex}", "{data}/opencode/log"]
 RUNAWAY_ENDINGS = (".output", ".log", ".jsonl", ".txt", ".sqlite-wal", ".dmp")
 PLACES = [  # (name, advice, where). Only reported.
@@ -880,6 +881,10 @@ class Inspector:
                     item = Item("log", path, folder, weight(st), changed(st))
                     if self.judge(item):
                         yield item
+        for folder in places_like(INSTALLERS):
+            entries = [("temp", os.path.join(folder, name), st) for name, st in listing(folder) or ()
+                       if name.startswith("codex-runtime-install-") and not is_link(st)]
+            yield from self.old_entries(entries, folder)
 
     # ---- only for the report
 

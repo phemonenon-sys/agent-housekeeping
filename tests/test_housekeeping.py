@@ -481,6 +481,15 @@ class AgentFolders(Sandbox):
         for path in old:
             self.assertKept(path)
 
+    def test_failed_codex_installs_go_and_the_installed_one_stays(self):
+        folder = ("home", ".cache", "codex-runtimes")
+        failed = os.path.dirname(self.file(*folder, "codex-runtime-install-ab12", "node.tar.xz"))
+        now = self.fresh(self.file(*folder, "codex-runtime-install-cd34", "node.tar.xz"))
+        installed = self.file(*folder, "codex-primary-runtime", "node")
+        self.clean()
+        self.assertGone(failed)
+        self.assertKept(now, installed)
+
     def test_an_agent_that_lives_elsewhere(self):
         logs = self.file("elsewhere", "debug", "a.txt")
         chat = self.file("elsewhere", "projects", "a.jsonl")
