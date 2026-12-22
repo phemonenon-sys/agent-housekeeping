@@ -77,7 +77,9 @@ class Sandbox(unittest.TestCase):
         return path
 
     def cargo(self, *parts):
-        """A build folder as Cargo makes it."""
+        """A build folder as Cargo makes it, in a project."""
+        if len(parts) > 2:
+            self.file(*parts[:-1], "Cargo.toml")
         self.file(*parts, "CACHEDIR.TAG", data=hk.CACHE_TAG + b"\n# cargo\n")
         self.file(*parts, "debug", "deps", "app.rlib", data=b"x" * 5000)
         return os.path.join(self.top, *parts)
@@ -212,12 +214,52 @@ class BuildFolders(Sandbox):
         self.assertKept(no_lock, by_hand)
         self.assertEqual(self.reason(no_lock), "has no lockfile to rebuild it from")
 
-    def test_node_modules_in_a_workspace_uses_the_lockfile_at_the_top(self):
-        self.file("dev", "mono", "package.json")
-        self.file("dev", "mono", "pnpm-lock.yaml")
+    def test_node_modules_deeper_down_needs_its_own_lockfile(self):
+        top = self.modules("dev", "mono")
         inner = self.modules("dev", "mono", "packages", "web", lock=None)
         self.clean()
-        self.assertGone(inner)
+        self.assertGone(top)
+        self.assertKept(inner)
+
+    def test_node_modules_that_somebody_edited_stays(self):
+        path = self.modules("dev", "app")
+        self.fresh(os.path.join(path, "left-pad", "index.js"), days=60)
+        cached = self.modules("dev", "web")
+        self.fresh(self.file("dev", "web", "node_modules", ".cache", "x"), days=60)
+        self.clean()
+        self.assertKept(path)
+        self.assertIn("changed after", self.reason(path))
+        self.assertGone(cached)
+
+    def test_committed_node_modules_stays_when_only_a_part_of_the_repository_is_looked_at(self):
+        path = self.modules("dev", "mono", "web")
+        self.git(self.dev + "/mono", "init", "-q")
+        self.git(self.dev + "/mono", "add", "-f", ".")
+        self.git(self.dev + "/mono", "commit", "-qm", "all")
+        self.settings["projects"] = [os.path.join(self.dev, "mono", "web")]
+        self.clean()
+        self.assertKept(path)
+
+    def test_a_tag_of_another_program_is_not_cargo(self):
+        photo = self.file("dev", "backup-target", "photos", "a.jpg")
+        self.file("dev", "backup-target", "CACHEDIR.TAG", data=hk.CACHE_TAG + b"\n# made by a backup program\n")
+        self.clean()
+        self.assertKept(photo)
+
+    def test_a_build_without_its_source_can_come_back(self):
+        path = self.cargo("dev", "old-target")
+        self.clean()
+        self.assertGone(path)
+        self.cli("undo")
+        self.assertKept(path)
+
+    def test_work_deep_down_or_in_an_inner_repository_counts_as_use(self):
+        first, second = self.modules("dev", "one"), self.modules("dev", "two")
+        self.fresh(self.file("dev", "one", *"abcdefghij", "main.js"))
+        self.repo("dev", "two", "packages", "lib")
+        self.fresh(os.path.join(self.dev, "two", "packages", "lib", "main.py"))
+        self.clean()
+        self.assertKept(first, second)
 
     def test_a_commit_counts_as_use(self):
         repo = self.repo("dev", "app")
@@ -277,11 +319,16 @@ class BuildFolders(Sandbox):
 class Worktrees(Sandbox):
     def test_a_finished_worktree_goes_and_its_branch_stays(self):
         path = self.worktree()
-        self.cargo("dev", "app", ".claude", "worktrees", "fix", "target")
+        build = self.cargo("dev", "app", ".claude", "worktrees", "fix", "target")
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-qm", "Cargo.toml")
         self.file("dev", "app", ".claude", "worktrees", "fix", "dist", "app.js")
         self.clean()
         self.assertEqual(self.failed, [])
         self.assertGone(path)
+        held = hk.LostAndFound(self.base).entries()
+        self.assertEqual([e["from"] for e in held], [path])
+        self.assertFalse(os.path.exists(os.path.join(held[0]["to"], "target")), build)  # deleted, not moved
         repo = os.path.join(self.dev, "app")
         self.assertIn("fix", self.git(repo, "branch"))
         self.assertNotIn("fix", self.git(repo, "worktree", "list"))
@@ -290,6 +337,75 @@ class Worktrees(Sandbox):
         self.clean()
         self.assertKept(path)
         self.assertIn(reason, self.reason(path) or "no reason")
+
+    def test_undo_brings_a_worktree_back_as_it_was(self):
+        path = self.worktree()
+        result = self.file("dev", "app", ".claude", "worktrees", "fix", "dist", "result.csv")
+        repo = os.path.join(self.dev, "app")
+        self.clean()
+        self.assertGone(path)
+        self.git(repo, "switch", "-q", "fix")  # git has let go of the branch
+        self.git(repo, "switch", "-q", "main")
+        with mock.patch.object(hk.time, "time", lambda: NOW):
+            self.cli("undo")
+        self.assertKept(result)
+        self.assertEqual(self.git(path, "status", "--porcelain"), "")
+        self.assertIn("fix", self.git(repo, "worktree", "list"))
+        self.clean(NOW + hk.DAY)  # the next run does not take it again
+        self.assertKept(path)
+
+    def test_after_the_days_git_has_forgotten_it_too(self):
+        path = self.worktree()
+        self.clean()
+        self.clean(NOW + 8 * hk.DAY)
+        self.assertGone(path)
+        self.assertEqual(hk.LostAndFound(self.base).entries(), [])
+        self.assertFalse(os.listdir(os.path.join(self.dev, "app", ".git", "worktrees")))
+
+    def test_a_worktree_in_use_stays_complete(self):
+        path = self.worktree()
+        files = [self.file("dev", "app", ".claude", "worktrees", "fix", "dist", n) for n in "abc"]
+        with open(files[1], "rb"):
+            self.clean()
+        self.assertKept(path, *files, os.path.join(path, "main.py"), os.path.join(path, ".git"))
+        self.assertEqual(self.git(path, "status", "--porcelain"), "")
+
+    def test_what_hides_in_a_build_folder(self):
+        for name, words in (("repo", "git repository"), ("sign", hk.SIGN), ("env", "only exists here")):
+            path = self.worktree(name)
+            inside = ("dev", "app", ".claude", "worktrees", name)
+            if name == "repo":
+                self.repo(*inside, "dist", "lib")
+            elif name == "sign":
+                self.file(*inside, "dist", hk.SIGN)
+            else:  # a folder with source in it that is only called build
+                self.file(*inside, "build", "make.py")
+                self.git(path, "add", ".")
+                self.git(path, "commit", "-qm", "build script")
+                self.file(*inside, "build", ".env")
+            self.clean()
+            self.assertKept(path)
+            self.assertIn(words, self.reason(path))
+
+    def test_a_commit_that_was_left_behind(self):
+        path = self.worktree("fix", "--detach")
+        self.file("dev", "app", ".claude", "worktrees", "fix", "new.py")
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-qm", "only here")
+        self.git(path, "checkout", "-q", "--detach", "main")
+        self.clean()
+        self.assertKept(path)
+        self.assertIn("on no branch", self.reason(path))
+
+    def test_files_that_git_stores_in_a_changed_form(self):
+        path = self.worktree()
+        self.file("dev", "app", ".claude", "worktrees", "fix", ".gitattributes", data=b"*.ipynb filter=strip\n")
+        self.git(path, "add", ".")
+        self.file("dev", "app", ".claude", "worktrees", "fix", "a.ipynb")
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-qm", "notebook")
+        self.clean()
+        self.assertKept(path)
 
     def test_changed_file(self):
         path = self.worktree()
@@ -382,7 +498,7 @@ class TempFolder(Sandbox):
 
     def test_recent_session_stays(self):
         path = self.session()
-        self.fresh(os.path.join(path, "scratch.txt"), days=13)
+        self.fresh(os.path.join(path, "scratch.txt"), days=6)
         self.clean()
         self.assertKept(path)
 
@@ -467,7 +583,7 @@ class AgentFolders(Sandbox):
         old = [self.file("home", ".claude", "debug", "a.txt"), self.file("home", ".copilot", "logs", "a.log"),
                self.file("home", ".local", "share", "opencode", "tool-output", "tool_1"),
                self.file(*self.cache("claude-cli-nodejs", "my-app", "mcp-logs-x", "1.jsonl"))]
-        new = self.fresh(self.file("home", ".claude", "debug", "new.txt"), days=13)
+        new = self.fresh(self.file("home", ".claude", "debug", "new.txt"), days=6)
         stay = [self.file("home", ".claude", "projects", "p", "chat.jsonl"), self.file("home", ".claude", "CLAUDE.md"),
                 self.file("home", ".codex", "sessions", "2020", "a.jsonl"), self.file("home", ".codex", "a.sqlite"),
                 self.file("home", ".gemini", "tmp", "p", "chats", "a.json"),
@@ -506,9 +622,9 @@ class AgentFolders(Sandbox):
         with mock.patch.object(hk, "RUNAWAY", 1), mock.patch.object(hk, "MB", 1), \
                 mock.patch.object(hk, "weight", lambda st: st.st_size):
             found = self.scan()
-        self.assertEqual({r["path"]: r["still_growing"] for r in found["runaways"]}, {output: True, chat: False})
+        self.assertEqual({r["path"]: r["may_be_growing"] for r in found["runaways"]}, {output: True, chat: False})
         self.assertEqual([p["name"] for p in found["your_call"]], ["Codex chats"])
-        self.assertIn("STILL GROWING", hk.render(found, 7))
+        self.assertIn("MAY STILL BE GROWING", hk.render(found, 7))
         self.clean()
         self.assertKept(output)
         self.assertKept(chat)
@@ -564,6 +680,27 @@ class Safety(Sandbox):
         self.clean()
         self.assertKept(build, logs)
 
+    def test_a_sign_above_everything_counts(self):
+        build = self.cargo("dev", "clients", "acme", "target")
+        logs = self.file("home", ".claude", "debug", "a.txt")
+        self.file("dev", "clients", hk.SIGN)
+        self.file("home", ".claude", hk.SIGN)
+        self.settings["projects"] = [os.path.join(self.dev, "clients", "acme")]
+        self.clean()
+        self.assertKept(build, logs)
+
+    def test_a_protected_folder_that_does_not_exist_stops_the_run(self):
+        self.settings["protect"] = [os.path.join(self.dev, "secrett")]
+        with self.assertRaises(hk.Stop):
+            self.inspector()
+
+    def test_a_full_disk_does_not_stop_the_clean(self):
+        build = self.cargo("dev", "app", "target")
+        full = OSError(28, "No space left on device")
+        with mock.patch.object(hk.os, "makedirs", side_effect=full), mock.patch.object(hk.Log, "write", hk.Log.write):
+            hk.clean(self.inspector(), self.base, set(hk.KINDS), True, lambda text: None)
+        self.assertGone(build)
+
     def test_unreadable_folder_stays(self):
         path = os.path.dirname(self.file("Temp", "claude", "project", "s1", "x"))
         blocked = self.folder("Temp", "claude", "project", "s1", "blocked")
@@ -592,8 +729,8 @@ class Safety(Sandbox):
                     for d, names, files in os.walk(self.top) for n in names + files}
         before = everything()
         found = self.scan()
-        self.assertEqual(set(found["delete"]), {"cargo", "modules", "worktree"})
-        self.assertEqual(set(found["hold"]), {"session"})
+        self.assertEqual(set(found["delete"]), {"cargo", "modules"})
+        self.assertEqual(set(found["hold"]), {"session", "worktree"})
         hk.render(found, 7)
         self.assertEqual(everything(), before)
 
@@ -659,7 +796,7 @@ class LostAndFound(Sandbox):
 
     def test_empty(self):
         self.clean()
-        self.assertIn("1 things", self.cli("held"))
+        self.assertIn("1 thing in", self.cli("held"))
         self.assertIn("Freed", self.cli("held", "--empty"))
         self.assertIn("0 things", self.cli("held"))
 
@@ -692,6 +829,28 @@ class LostAndFound(Sandbox):
         self.cli("undo")
         self.assertKept(self.path)
 
+    def test_an_interrupted_delete_is_not_forgotten(self):
+        self.clean()
+        entry = hk.LostAndFound(self.base).entries()[0]
+        os.rename(entry["to"], entry["to"] + hk.GOING)
+        self.assertIn("1 thing in", self.cli("held"))
+        self.assertIn("partly deleted", self.cli("undo"))
+        self.cli("held", "--empty")
+        self.assertGone(entry["to"] + hk.GOING)
+
+    def test_a_disk_that_is_not_there_is_remembered(self):
+        shelf = hk.LostAndFound(self.base)
+        self.clean()
+        gone = {"run": "0", "from": self.path, "to": os.path.join(self.top, "usb", hk.HELD, "0", "x"), "size": 1,
+                "kind": "temp", "when": 0}
+        with open(shelf.journal, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(gone) + "\nnull\n{\"run\"")
+        self.cli("undo")
+        self.assertEqual([e["to"] for e in shelf.entries()], [gone["to"]])
+        self.assertEqual(shelf.here(), [])
+        self.assertIsNone(shelf.put(hk.Item("temp", self.path, self.temp), "1", 1, NOW))
+        self.assertEqual(len(shelf.here()), 1)  # the cut-off line did not swallow it
+
 
 class PickedByHand(Sandbox):
     def test_copies_are_found_and_can_be_moved(self):
@@ -720,6 +879,14 @@ class PickedByHand(Sandbox):
         self.assertKept(copy)
         self.cli("hold", copy, "--even-unsaved")
         self.assertGone(copy)
+
+    def test_a_sign_or_a_worktree_elsewhere_keeps_it(self):
+        self.file("dev", "mine", hk.SIGN)
+        self.assertIn("will not move", self.cli("hold", os.path.join(self.dev, "mine"), code=2))
+        repo = self.repo("dev", "app")
+        self.git(repo, "worktree", "add", "-q", "-b", "x", os.path.join(self.dev, "elsewhere"))
+        self.assertIn("need it", self.cli("hold", repo, "--even-unsaved", code=2))
+        self.assertKept(repo, os.path.join(self.dev, "mine"))
 
     def test_main_folders_are_not_moved(self):
         self.settings["projects"] = [self.dev]
@@ -815,6 +982,38 @@ class CommandLine(Sandbox):
             self.cli("rules", "--remove", path)
             with open(path, "rb") as fh:
                 self.assertEqual(fh.read().rstrip(), start.rstrip())
+
+    def test_rules_do_not_touch_a_damaged_file(self):
+        for data in (f"{hk.RULES_START}\nold rules\n\n# My notes\n".encode(), "Regeln für mich".encode("utf-16")):
+            path = self.file("home", "CLAUDE.md", data=data)
+            self.cli("rules", "--add", path, code=2)
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), data)
+
+    def test_other_lines_in_the_crontab_stay_as_they_are(self):
+        def crontab(code, out, err):
+            return mock.patch.object(hk.subprocess, "run", lambda *a, **k: mock.Mock(
+                returncode=code, stdout=out, stderr=err))
+        mine = b"MAILTO=me\n0 1 * * * /home/jos\xe9/backup.sh\n"
+        with crontab(0, mine + b"1 1 * * * x " + hk.CRON_MARK.encode() + b"\n", b"a notice"):
+            self.assertEqual(hk.other_cron_lines(), mine)
+        with crontab(1, b"", b"no crontab for me"):
+            self.assertEqual(hk.other_cron_lines(), b"")
+        with crontab(1, b"", b"cannot allocate memory"), self.assertRaises(hk.Stop):
+            hk.other_cron_lines()
+
+    def test_the_daily_run_knows_what_to_skip_and_where_agents_live(self):
+        build, modules = self.cargo("dev", "app", "target"), self.modules("dev", "web")
+        self.ini(f"[housekeeping]\nprojects = {self.dev}\n")
+        chat = self.modules("dev", "claude", "plugin")
+        with mock.patch.object(hk.time, "time", lambda: NOW):
+            with mock.patch.object(hk, "tool", lambda *a, **k: (True, "")), \
+                    mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": os.path.join(self.dev, "claude")}):
+                self.cli("schedule", "on", "--skip", "cargo")
+            del os.environ["CLAUDE_CONFIG_DIR"]
+            self.cli("clean", "--daily")
+        self.assertKept(build, chat)
+        self.assertGone(modules)
 
     def test_uninstall(self):
         self.file("Temp", "claude", "project", "s1", "x")

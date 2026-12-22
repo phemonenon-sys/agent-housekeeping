@@ -24,7 +24,7 @@ def run(*args):
 def start_now():
     """Start the job through the system, exactly as it would start at 04:00."""
     if hk.WINDOWS:
-        return hk.tool("powershell", "-NoProfile", "-Command", f"Start-ScheduledTask {hk.TASK}")
+        return hk.tool("powershell", "-NoProfile", "-Command", f"Start-ScheduledTask {hk.ps(hk.TASK)}")
     if hk.MAC:
         return hk.tool("launchctl", "kickstart", f"gui/{os.getuid()}/{hk.LABEL}")
     if os.path.exists(os.path.join(hk.unit_folder(), hk.UNIT + ".service")):

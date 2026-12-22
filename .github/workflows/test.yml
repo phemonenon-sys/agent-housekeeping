@@ -35,10 +35,10 @@ jobs:
       - name: Daily run on this system, from switching it on to removing it
         run: $PY -B tests/daily_run.py
       - name: Picture for the README
-        if: matrix.os == 'macos-latest' && matrix.python != 'system'
+        if: matrix.os == 'ubuntu-latest'
         run: $PY docs/picture.py
       - uses: actions/upload-artifact@v7
-        if: matrix.os == 'macos-latest' && matrix.python != 'system'
+        if: matrix.os == 'ubuntu-latest'
         with:
           name: picture
           path: docs/scan.svg

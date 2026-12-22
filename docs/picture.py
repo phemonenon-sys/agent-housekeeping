@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 DOCS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(DOCS), "skills", "housekeeping", "scripts"))
@@ -44,7 +45,7 @@ def build(top):
         subprocess.run([*command, *args], check=True, capture_output=True)
 
     def cargo(folder, size, age):
-        put(folder + "/CACHEDIR.TAG", data=hk.CACHE_TAG, age=age)
+        put(folder + "/CACHEDIR.TAG", data=hk.CACHE_TAG + b"\n# Made by cargo.\n", age=age)
         put(folder + "/debug/app", size, age)
 
     def modules(folder, size, age):
@@ -54,6 +55,7 @@ def build(top):
         put(folder + "/node_modules/next/index.js", size, age)
 
     put("dev/shop/src/main.rs", 30, 0)
+    put("dev/shop/Cargo.toml", 0, 0)
     put("dev/shop/.gitignore", data=b"target\nnode_modules\n", age=0)
     git("dev/shop", "init", "-q")
     git("dev/shop", "remote", "add", "origin", "https://example.com/shop.git")
@@ -93,6 +95,7 @@ def run(top, args):
     hk.time.time = lambda: clock() + LATER
     hk.weight = lambda st: st.st_size // 128 * hk.MB if st.st_size % 128 == 77 else st.st_size
     hk.Inspector.temp_folders = staticmethod(lambda: [os.path.join(top, "tmp")])
+    hk.shutil.disk_usage = lambda folder: SimpleNamespace(total=994 * hk.GB, free=9 * hk.GB)
     hk.tool = lambda *command, text=None: (True, "")  # never the real scheduler
     return hk.main(args)
 
@@ -115,7 +118,7 @@ def picture(report):
         colour, bold = "#c9d1d9", ""
         if number == 0 or text and text.split("  ")[0].isupper():
             colour, bold = "#f2c14e", ' font-weight="700"'
-        elif "STILL GROWING" in line:
+        elif "STILL BE GROWING" in line:
             colour = "#ff9b73"
         elif line.startswith("       ") and not line[7:9].strip().isdigit() and not line[:9].strip():
             colour = "#8b949e"
