@@ -2045,8 +2045,8 @@ def render(found, hold_days):
         add(f"A clean also deletes for good what has waited {days_text(hold_days)} in the lost and found: "
             f"{waited['count']:,} thing{'s' * (waited['count'] != 1)}, {human(waited['bytes'])}.")
     if found["delete"]:
-        packs = " Git does not need its unfinished files." if "pack" in found["delete"] else ""
-        title("CAN GO NOW", now, f"The next build or install makes these again.{packs} `undo` does not.")
+        packs = " Git never reads its unfinished files." if "pack" in found["delete"] else ""
+        title("CAN GO NOW", now, f"Deleted for good. The next build or install makes these again.{packs}")
         groups(found["delete"])
     if found["hold"]:
         note = f"`undo` brings these back. The first clean after {days_text(hold_days)} deletes them." if hold_days \

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 924 1016" width="924" height="1016" role="img" aria-label="Report of a housekeeping scan">
+<rect width="924" height="1016" rx="10" fill="#14171c"/>
+<circle cx="24" cy="22" r="6" fill="#ec6a5e"/>
+<circle cx="44" cy="22" r="6" fill="#f4bf4f"/>
+<circle cx="64" cy="22" r="6" fill="#61c554"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" xml:space="preserve">
+<text x="28" y="60" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="126">&gt; /housekeeping</text>
+<text x="28" y="100" fill="#c9d1d9" style="white-space:pre" textLength="615">Looked at 1 project folder and 1 temp folder in 0 s. Nothing was changed.</text>
+<text x="28" y="120" fill="#c9d1d9" style="white-space:pre" textLength="320">Your disk has 9.0 GB free of 994.0 GB.</text>
+<text x="28" y="160" fill="#c9d1d9" style="white-space:pre" textLength="607">I can clear 48.3 GB: 38.6 GB at once, 9.7 GB through the lost and found.</text>
+<text x="28" y="200" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="607">CAN GO NOW                                                       38.6 GB</text>
+<text x="28" y="220" fill="#8b949e" style="white-space:pre" textLength="868">  Deleted for good. The next build or install makes these again. Git never reads its unfinished files.</text>
+<text x="28" y="240" fill="#c9d1d9" style="white-space:pre" textLength="607">        5 Rust build folders                                     30.1 GB</text>
+<text x="28" y="260" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="481">            6.6 GB  ~/dev/shop-copy/target  (12 days ago)</text>
+<text x="28" y="280" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="540">            6.3 GB  ~/dev/shop-test-round2/target  (26 days ago)</text>
+<text x="28" y="300" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="540">            6.3 GB  ~/dev/shop-test-round3/target  (25 days ago)</text>
+<text x="28" y="320" fill="#c9d1d9" style="white-space:pre" textLength="607">        1 unfinished git pack file                                7.2 GB</text>
+<text x="28" y="340" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="666">            7.2 GB  ~/dev/shop/.git/objects/pack/tmp_pack_x8Kd2c  (33 days ago)</text>
+<text x="28" y="360" fill="#c9d1d9" style="white-space:pre" textLength="607">        1 node_modules folder                                     1.3 GB</text>
+<text x="28" y="380" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="556">            1.3 GB  ~/dev/landing-page/node_modules  (48 days ago)</text>
+<text x="28" y="420" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="607">GOES TO THE LOST AND FOUND                                        9.7 GB</text>
+<text x="28" y="440" fill="#8b949e" style="white-space:pre" textLength="590">  `undo` brings these back. The first clean after 7 days deletes them.</text>
+<text x="28" y="460" fill="#c9d1d9" style="white-space:pre" textLength="607">        2 old agent session folders                               9.3 GB</text>
+<text x="28" y="480" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="548">            9.1 GB  /tmp/claude-501/-dev-shop/0b7f  (30 days ago)</text>
+<text x="28" y="500" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="548">            210 MB  /tmp/claude-501/-dev-shop/3c1d  (41 days ago)</text>
+<text x="28" y="520" fill="#c9d1d9" style="white-space:pre" textLength="607">        1 old agent log                                           340 MB</text>
+<text x="28" y="540" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="489">            340 MB  ~/.claude/debug/old.txt  (40 days ago)</text>
+<text x="28" y="560" fill="#c9d1d9" style="white-space:pre" textLength="607">        2 finished agent worktrees                                 60 MB</text>
+<text x="28" y="580" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="607">             30 MB  ~/dev/shop/.claude/worktrees/fix-cart  (19 days ago)</text>
+<text x="28" y="600" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="590">             30 MB  ~/dev/shop/.claude/worktrees/search  (31 days ago)</text>
+<text x="28" y="640" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="607">SAME PROJECT, SEVERAL COPIES                                            </text>
+<text x="28" y="660" fill="#8b949e" style="white-space:pre" textLength="472">  Your call. Sizes include the build folders from above.</text>
+<text x="28" y="680" fill="#c9d1d9" style="white-space:pre" textLength="607">        4 copies of shop                                         30.8 GB</text>
+<text x="28" y="700" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="329">           11.5 GB  ~/dev/shop  (today)</text>
+<text x="28" y="720" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="422">            6.7 GB  ~/dev/shop-copy  (12 days ago)</text>
+<text x="28" y="740" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="481">            6.4 GB  ~/dev/shop-test-round2  (26 days ago)</text>
+<text x="28" y="760" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="481">            6.3 GB  ~/dev/shop-test-round3  (25 days ago)</text>
+<text x="28" y="800" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="607">HUGE AGENT FILES                                                  2.5 GB</text>
+<text x="28" y="820" fill="#8b949e" style="white-space:pre" textLength="287">  Your call. Stop the agent first.</text>
+<text x="28" y="840" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="750">            2.5 GB  /tmp/claude-501/-dev-shop/91ae/tasks/b02.output  MAY STILL BE GROWING</text>
+<text x="28" y="880" fill="#c9d1d9" style="white-space:pre" textLength="481">Still in use, so left alone: 4.2 GB in Rust build folders</text>
+<text x="28" y="920" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="607">OLD, BUT KEPT                                                           </text>
+<text x="28" y="940" fill="#8b949e" style="white-space:pre" textLength="84">  1 thing.</text>
+<text x="28" y="960" fill="#8b949e" style="white-space:pre" textLength="320">          ~/.codex/worktrees/a41c/shop</text>
+<text x="28" y="980" fill="#8b949e" style="white-space:pre" textLength="540">              has changes that are not committed: src/invoice.rs</text>
+</g>
+</svg>
