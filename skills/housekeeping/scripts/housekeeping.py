@@ -53,11 +53,16 @@ LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn
              "bun.lock", "bun.lockb"}
 MODULES_PROOF = (".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml")
 TAGGED_CACHES = {".pytest_cache", ".mypy_cache", ".ruff_cache"}
+MODULES_CACHES = {".cache", ".vite", ".vite-temp", ".vitest", ".prisma", ".turbo", ".astro"}  # tools write here
 MEASURE_ONLY = {".venv", "venv", "site-packages", "__pycache__"}
-# In a worktree whose work is committed, git-ignored folders with these names are build output.
+# In a worktree whose work is committed, folders with these names are build output if git ignores them.
 GENERATED = {"node_modules", "target", "dist", "build", "out", "coverage", ".next", ".nuxt",
-             ".svelte-kit", ".turbo", ".parcel-cache", ".cache", ".venv", "venv", "__pycache__",
-             ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", ".ds_store", "thumbs.db"}
+             ".svelte-kit", ".turbo", ".parcel-cache", ".cache", ".venv", "venv",
+             ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle"}
+GENERATED_ENDINGS = (".pyc", ".egg-info", "__pycache__", ".ds_store", "thumbs.db")
+UNFINISHED = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply",
+              "sequencer")
+PROGRAMS = (".exe", ".dll", ".pyd", ".node")
 # Where agents put their git worktrees.
 AGENT_WORKTREES = re.compile(r"[\\/](\.(claude|codex|cursor|gemini|grok|opencode|windsurf)[\\/]worktrees"
                              r"|opencode[\\/]worktree)[\\/]", re.I)
@@ -245,19 +250,39 @@ def places_like(patterns):
 
 def busy_folders():
     """Folders in which a running program has a file open or is at work. Windows needs no such
-    list: there a folder in use cannot be renamed, so it cannot be removed either."""
+    list: there a folder with an open file cannot be renamed, and `running_program` finds the rest."""
     paths = []
     if os.path.isdir("/proc/self/fd"):
         for link in glob.iglob("/proc/[0-9]*/cwd"), glob.iglob("/proc/[0-9]*/fd/*"), glob.iglob("/proc/[0-9]*/exe"):
             for path in link:
                 with contextlib.suppress(OSError):
                     paths.append(os.readlink(path))
+        for path in glob.iglob("/proc/[0-9]*/maps"):  # libraries that are loaded
+            with contextlib.suppress(OSError):
+                with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+                    paths += {line[line.index("/"):].rstrip("\n") for line in fh if "/" in line}
     elif not WINDOWS:
         paths = [line[1:] for line in tool("lsof", "-w", "-n", "-P", "-F", "n", "-u", str(os.getuid()))[1].splitlines()
                  if line.startswith("n/")]
         if not paths:
             return None  # lsof did not work: at least this very process has files open
     return everything_above({key(path) for path in paths if path.startswith("/")})
+
+
+def running_program(path):
+    """True when a program in this folder is running or a library in it is loaded. Windows lets you
+    rename such a folder, but it lets nobody write to these files."""
+    if WINDOWS:
+        for file, st in everything_in(path):
+            if file.lower().endswith(PROGRAMS) and stat.S_ISREG(st.st_mode) \
+                    and not st.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+                try:
+                    open(long(file), "r+b").close()
+                except PermissionError:
+                    return True
+                except OSError:
+                    pass
+    return False
 
 
 def listing(folder):
@@ -267,6 +292,18 @@ def listing(folder):
             return [(e.name, e.stat(follow_symlinks=False)) for e in entries]
     except OSError:
         return None
+
+
+def everything_in(folder):
+    """(path, lstat) of all that is in a folder. Links are not followed."""
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        for name, st in listing(current) or ():
+            path = os.path.join(current, name)
+            yield path, st
+            if stat.S_ISDIR(st.st_mode) and not is_link(st):
+                stack.append(path)
 
 
 def has_cache_tag(path, maker=b""):
@@ -281,17 +318,56 @@ def has_cache_tag(path, maker=b""):
         return False
 
 
-def git(folder, *args, text=None):
+def build_kind(name, path):
+    """The kind of build folder this is, or None."""
+    low = name.lower()
+    if low.endswith(GOING):
+        return "leftover"
+    if (low == "target" or low.endswith(("-target", "_target"))) and has_cache_tag(path, b"cargo"):
+        return "cargo"
+    if low in TAGGED_CACHES and has_cache_tag(path):
+        return "cache"
+    return "modules" if low == "node_modules" else None
+
+
+def linked_git_folder(folder):
+    """Where the .git file of a worktree or submodule points to, or None."""
+    try:
+        with open(long(os.path.join(folder, ".git")), encoding="utf-8") as fh:
+            target = re.match(r"gitdir: (.+)", fh.read()).group(1).strip()
+    except (OSError, AttributeError, UnicodeDecodeError):
+        return None
+    return os.path.normpath(os.path.join(folder, target))
+
+
+def git(folder, *args, text=""):
     """Output of a git command that only reads, or None when it fails."""
-    command = ["git", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-C", folder, *args]
+    command = ["git", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-C", folder]
+    top = next((above for above in upward(folder) if os.path.lexists(long(os.path.join(above, ".git")))), folder)
+    linked = linked_git_folder(top)
+    if linked:  # git would write the date of this visit into its record, unless it is told where everything is
+        command += [f"--git-dir={linked}", f"--work-tree={top}"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_OPTIONAL_LOCKS"] = "0"  # `git status` must not write to the index
     try:
-        done = subprocess.run(command, capture_output=True, timeout=300, env=env, input=(text or "").encode(),
+        done = subprocess.run([*command, *args], capture_output=True, timeout=300, env=env,
+                              input=text.encode("utf-8", "surrogateescape"),
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout.decode("utf-8", "surrogateescape") if done.returncode == 0 else None
+
+
+def commits_named_in(*places):
+    """Every commit that these git files, or the files in these git folders, name."""
+    found = set()
+    for place in places:
+        for path in [place, *(path for path, _ in everything_in(place))] if os.path.isdir(long(place)) else [place]:
+            with contextlib.suppress(OSError):
+                with open(long(path), "rb") as fh:
+                    for line in fh:
+                        found |= set(re.findall(rb"\b[0-9a-f]{40,64}\b", line.split(b"\t")[0]))
+    return {name.decode() for name in found if name.strip(b"0")}
 
 
 # ------------------------------------------------------------------ settings
@@ -407,25 +483,39 @@ class Project:
 
     def __init__(self, path, dot_git, outer=None):
         self.path, self.dot_git, self.outer = path, dot_git, outer  # dot_git: None, "folder" or "file"
-        self.size, self.newest, self.locks, self.builds = 0, 0.0, set(), []
-        self.has_cargo, self.build_newest = False, 0.0
+        self.size, self.newest, self.builds, self.build_newest = 0, 0.0, [], 0.0
+        self.locks, self.cargo = set(), set()  # folders with a lockfile, folders with a Cargo.toml
+        self.veto = None  # why this folder as a whole must stay
 
     def add(self, st):
         self.size += weight(st)
         self.newest = max(self.newest, changed(st))
 
+    def keep(self, reason):
+        """This folder must stay, and so must every project around it."""
+        project = self
+        while project and reason:
+            project.veto = project.veto or reason
+            project = project.outer
+
     @functools.cached_property
     def git_folder(self):
         """The folder that holds HEAD and index. For a worktree it lies in the main repository."""
-        path = os.path.join(self.path, ".git")
-        if self.dot_git == "folder":
-            return path
-        try:
-            with open(long(path), encoding="utf-8") as fh:
-                target = re.match(r"gitdir: (.+)", fh.read()).group(1).strip()
-        except (OSError, AttributeError, UnicodeDecodeError):
+        return os.path.join(self.path, ".git") if self.dot_git == "folder" else linked_git_folder(self.path)
+
+    @functools.cached_property
+    def record(self):
+        """What git knows about this worktree: a folder in the main repository. None when this is no
+        worktree, or when the record belongs to another folder and this one is only a copy."""
+        state = self.git_folder
+        if self.dot_git != "file" or not state or os.path.basename(os.path.dirname(state)) != "worktrees":
             return None
-        return os.path.normpath(os.path.join(self.path, target))
+        try:
+            with open(long(os.path.join(state, "gitdir")), encoding="utf-8") as fh:
+                owner = os.path.dirname(os.path.normpath(os.path.join(state, fh.read().strip())))
+        except (OSError, UnicodeDecodeError):
+            return None
+        return state if key(os.path.realpath(owner)) == key(os.path.realpath(self.path)) else None
 
     @property
     def is_agent_worktree(self):
@@ -478,11 +568,14 @@ class Inspector:
         self.kept = []  # (path, reason): old enough to go, but something speaks against it
         self.warm = {}  # kind -> bytes in things that are still in use
         self.projects_seen = []
+        self.worktrees = []  # judged at the end
+        self.unreadable = []
         self.runaways = []
         self.your_call = []
         self.unfinished = []
         self.home = home()
         self.temps = self.temp_folders()
+        self.worktree_homes, self.log_folders = places_like(WORKTREE_HOMES), places_like(LOG_FOLDERS)
         self.roots = self.find_roots(roots)
         env = os.environ.get
         fixed = [env(n) for n in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "OneDrive",
@@ -490,7 +583,6 @@ class Inspector:
             ["/bin", "/boot", "/etc", "/lib", "/opt", "/sbin", "/usr", "/var/lib", "/System", "/Applications",
              "/Library", os.path.join(self.home, "Library/Mobile Documents"),
              os.path.join(self.home, "Library/CloudStorage")]
-        self.worktree_homes, self.log_folders = places_like(WORKTREE_HOMES), places_like(LOG_FOLDERS)
         # Nothing inside these goes, and nothing that contains one of them.
         for path in settings["protect"]:
             if not os.path.lexists(path):
@@ -528,6 +620,11 @@ class Inspector:
             # The home folder or a whole drive is not a project, even if an agent ran there once.
             if os.path.isabs(path) and os.path.isdir(path):
                 path = os.path.realpath(path)
+                where = AGENT_WORKTREES.search(path + os.sep)
+                if where:  # an agent ran in a worktree: the project is the folder around it
+                    path = path[:where.start()]
+                    if any(within(place, path) for place in self.worktree_homes):
+                        continue  # looked at anyway
                 if not within(self.home, path) and os.path.dirname(path) != path \
                         and not any(within(path, t) for t in self.temps):
                     folders += with_siblings(path)
@@ -544,59 +641,76 @@ class Inspector:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise OutOfTime
 
-    def measure(self, path, st, cutoff=None, spread=True):
-        """(size, newest change, veto) of a file or a whole folder. With a cutoff it stops soon
-        after it saw something newer. The veto is a reason why it must never go."""
+    def measure(self, path, st, cutoff=None, spread=True, repos=None, packages=False):
+        """(size, newest change, veto) of a file or a whole folder. The veto is a reason why it must
+        never go. With a cutoff it stops soon after it saw something newer.
+        A git repository in it is a veto too, unless the caller gives a list to collect them in.
+        With packages, it is one when somebody edited a package after it was installed."""
         size, newest, veto = weight(st), changed(st), None
         if not stat.S_ISDIR(st.st_mode):
             return size, newest, None if stat.S_ISREG(st.st_mode) else "is not an ordinary file"
-        level, linked = [path], {}
+        level, linked = [(path, None)], {}
         while level:
             self.tick()
             if cutoff is not None and newest > cutoff:
                 break
             # Opening a folder is slow when a virus scanner looks on, so many are opened at once.
             parts = [level[i:i + 32] for i in range(0, len(level), 32)]
-            look = functools.partial(self.measure_folders, st.st_dev)
+            look = functools.partial(self.measure_folders, st.st_dev, repos, packages)
             level = []
             for deeper, part_size, part_newest, part_veto, part_linked in (
                     self.pool.map(look, parts) if spread and len(parts) > 1 else map(look, parts)):
                 level += deeper
                 size += part_size
                 newest = max(newest, part_newest)
-                veto = veto or part_veto
+                veto = part_veto if part_veto and (not veto or SIGN in part_veto) else veto
                 linked.update(part_linked)
         return size + sum(linked.values()), newest, veto
 
-    def measure_folders(self, device, folders):
-        """One step of measure: these folders without what lies deeper."""
+    def measure_folders(self, device, repos, packages, folders):
+        """One step of measure: these folders without what lies deeper. Each comes with the time
+        when the package around it was installed."""
         deeper, size, newest, veto, linked = [], 0, 0.0, None, {}
-        for folder in folders:
+        for folder, installed in folders:
             self.tick()
             entries = listing(folder)
             if entries is None:
                 veto = veto or "cannot be read completely"
                 continue
-            names = {name.lower() for name, _ in entries}
-            if ".git" in names or {"head", "objects", "refs"} <= names:
-                veto = "contains a git repository"
-            elif SIGN in names:
+            names = {name.lower(): info for name, info in entries}
+            if ".git" in names or {"head", "objects", "refs"} <= names.keys():
+                if repos is None:
+                    veto = veto or "contains a git repository"
+                elif ".git" not in folder.split(os.sep):  # not the inside of a .git folder
+                    repos.append(folder)
+            if SIGN in names:
                 veto = f"contains {SIGN}"
+            elif any(name.startswith(HELD) for name in names):
+                veto = veto or "has a lost and found in it"
+            if packages and installed != float("inf") and "package.json" in names:
+                installed = changed(names["package.json"])
             for name, info in entries:
-                newest = max(newest, changed(info))
+                file = stat.S_ISREG(info.st_mode)
+                # The ctime of a hard link says only that the same file was linked somewhere else too.
+                date = info.st_mtime if file and info.st_nlink > 1 else changed(info)
+                newest = max(newest, date)
                 if is_link(info):
                     continue
                 if stat.S_ISDIR(info.st_mode):
                     if not WINDOWS and info.st_dev != device:
-                        veto = "has another disk mounted in it"
+                        veto = veto or "has another disk mounted in it"
                     else:
-                        deeper.append(os.path.join(folder, name))
-                elif not stat.S_ISREG(info.st_mode):
+                        deeper.append((os.path.join(folder, name),
+                                       float("inf") if name.lower() in MODULES_CACHES else installed))
+                elif not file:
                     veto = veto or "has a socket or pipe in it, so a program may be using it"
-                elif info.st_nlink > 1:  # hard links: the same bytes count once
-                    linked[info.st_dev, info.st_ino] = weight(info)
                 else:
-                    size += weight(info)
+                    if packages and installed and date > installed + 3600:
+                        veto = veto or "has files that were changed after the installation"
+                    if info.st_nlink > 1:  # the same bytes count once
+                        linked[info.st_dev, info.st_ino] = weight(info)
+                    else:
+                        size += weight(info)
         return deeper, size, newest, veto, linked
 
     def older(self, newest, setting):
@@ -617,6 +731,8 @@ class Inspector:
             return "lies outside the folder I was cleaning"
         if key(path) in self.main_folders:
             return "holds a main folder"
+        if any(part.startswith(HELD) for part in path.split(os.sep)):
+            return "lies in a lost and found"
         if key(path) in self.must_stay or self.is_protected(parent):
             return "lies in a protected folder"
         if not WINDOWS and st.st_uid != os.getuid():
@@ -656,9 +772,10 @@ class Inspector:
         return False
 
     def judge(self, item, veto=None, in_repo_ok=False):
-        """True when the item may go. Otherwise it is remembered with the reason."""
+        """True when the item may go. Otherwise it is remembered with the reason. The veto is a
+        reason, or a function that looks for one."""
         try:
-            reason = veto or self.refusal(item.path, item.root, in_repo_ok)
+            reason = self.refusal(item.path, item.root, in_repo_ok) or (veto() if callable(veto) else veto)
             if WINDOWS and os.path.isfile(long(item.path)):  # a folder listing can show an old date and size
                 st = os.stat(long(item.path))
                 if not self.older(changed(st), IDLE[item.kind]):
@@ -674,7 +791,8 @@ class Inspector:
 
     def find(self):
         for name, step, part in (("agent logs", self.agent_logs, 0.1), ("your projects", self.all_projects, 0.6),
-                                 ("the temp folder", self.temp, 0.7)):
+                                 ("the temp folder", self.temp, 0.6),
+                                 ("agent worktrees", self.finished_worktrees, 0.6)):
             self.share(part)
             try:
                 yield from step()
@@ -684,7 +802,10 @@ class Inspector:
                 self.pool = ThreadPoolExecutor(THREADS)
 
     def all_projects(self):
-        for root in [*self.roots, *self.worktree_homes]:
+        for root in self.roots:
+            if not any(within(root, place) for place in self.worktree_homes):
+                yield from self.walk(root, root)
+        for root in self.worktree_homes:
             yield from self.walk(root, root)
 
     def walk(self, start, root):
@@ -700,54 +821,55 @@ class Inspector:
                 continue
             entries = listed.result() if listed else listing(folder)
             names = {name for name, _ in entries or ()}
+            if entries is None:
+                self.unreadable.append(folder)
             if entries is None or SIGN in names:
+                if project:
+                    project.keep(f"contains {SIGN}" if entries else "cannot be read completely")
                 continue
             if ".git" in names or project is None and names & MANIFESTS:
                 dot_git = None
                 if ".git" in names:
                     mode = next(st.st_mode for name, st in entries if name == ".git")
                     dot_git = "folder" if stat.S_ISDIR(mode) else "file"
+                if project:
+                    project.keep("has another git repository or worktree in it")
                 project = Project(folder, dot_git, project)
                 stack.append((folder, -1, project, None))
                 self.projects_seen.append(project)
             if project and names & LOCKFILES:
                 project.locks.add(key(folder))
             if project and "Cargo.toml" in names:
-                project.has_cargo = True
+                project.cargo.add(key(folder))
             for name, st in entries:
                 path = os.path.join(folder, name)
                 if is_link(st):
+                    continue
+                if name.startswith(HELD):
+                    if project:
+                        project.keep("has a lost and found in it")
                     continue
                 if not stat.S_ISDIR(st.st_mode):
                     if project:
                         project.add(st)
                     continue
-                low = name.lower()
-                kind = None
-                if low.endswith(GOING):
-                    kind = "leftover"
-                elif (low == "target" or low.endswith(("-target", "_target"))) and has_cache_tag(path, b"cargo"):
-                    kind = "cargo"
-                elif low in TAGGED_CACHES and has_cache_tag(path):
-                    kind = "cache"
-                elif low == "node_modules":
-                    kind = "modules"
+                kind = build_kind(name, path)
                 if kind:
                     owner = project or Project(folder, None)
                     owner.builds.append((kind, path, st))
                     if not project:
                         yield from self.finish(owner, root)
-                elif low == ".git" or low in MEASURE_ONLY:
+                elif name.lower() == ".git":
                     if project:
                         project.size += self.measure(path, st)[0]
-                    if low == ".git":
-                        yield from self.broken_packs(path, root)
-                elif depth < MAX_DEPTH:
+                    yield from self.broken_packs(path, root)
+                elif depth < MAX_DEPTH and name.lower() not in MEASURE_ONLY:
                     stack.append((path, depth + 1, project, self.pool.submit(listing, path)))
                 elif project:
-                    size, newest, _ = self.measure(path, st)
+                    size, newest, veto = self.measure(path, st)
                     project.size += size
                     project.newest = max(project.newest, newest)
+                    project.keep(veto)
 
     def broken_packs(self, dot_git, root):
         """A cancelled git command leaves its half-written pack behind. Git never reads these."""
@@ -760,58 +882,58 @@ class Inspector:
                     yield item
 
     def finish(self, project, root):
-        """Judge the build folders of a project, then the project itself if it is an agent's worktree."""
-        found, unknown = [], []
+        """Measure the build folders of a project and judge them. An agent's worktree has to wait
+        until everything was seen."""
+        found = []
         for kind, path, st in project.builds:
-            size, newest, veto = self.measure(path, st)
+            size, newest, veto = self.measure(path, st, packages=kind == "modules")
             project.size += size
             project.build_newest = max(project.build_newest, newest)
             if kind == "modules":
-                veto = self.modules_veto(project, path, newest, veto)
-                if veto is False:  # nothing proves that a package manager made it
-                    unknown.append("node_modules in it was not made by a package manager I know")
-                    continue
                 newest = max(newest, project.last_used())
-            elif kind == "cargo" and not project.has_cargo:
+                veto = self.modules_veto(project, path, veto)
+            elif kind == "cargo" and project.cargo.isdisjoint(map(key, upward(os.path.dirname(path)))):
                 kind = "orphan"
             found.append((Item(kind, path, root, size, newest, project), veto))
         if project.outer:  # work in a repository inside this one counts as work on the outer one
             project.outer.newest = max(project.outer.newest, project.last_used())
-        finished = None
         if project.is_agent_worktree:
-            newest = max([project.last_used()] + [item.newest for item, _ in found])
-            if self.older(newest, "worktree_idle_days"):
-                item = Item("worktree", project.path, root, project.size, newest, project)
-                vetoes = unknown + [f"{os.path.basename(i.path)} in it {veto}" for i, veto in found if veto]
-                if self.judge(item, vetoes[0] if vetoes else self.unfinished_work(project), True):
-                    finished = item
+            self.worktrees.append((project, root, found))
+        else:
+            yield from self.old_builds(project, found, False)
+
+    def old_builds(self, project, found, finished):
+        """The build folders that may go. In a finished worktree their age does not matter."""
         for item, veto in found:
             if not finished and not self.older(item.newest, IDLE[item.kind]):
                 self.warm[item.kind] = self.warm.get(item.kind, 0) + item.size
-            elif finished and item.kind == "orphan":
-                pass  # it moves with the worktree
-            elif self.judge(item, veto or self.committed(project, item.path), True):
-                if finished:
-                    finished.size -= item.size
+            elif veto is False or finished and item.kind == "orphan":
+                pass  # nobody knows what made it, or it moves together with the worktree
+            elif self.judge(item, veto or functools.partial(self.committed, project, item.path), True):
                 yield item
-        if finished:
-            yield finished
 
-    def modules_veto(self, project, path, newest, veto):
+    def finished_worktrees(self):
+        """Agent worktrees come last: only now is it known if two folders share git's record of one."""
+        owners = [key(p.git_folder) for p in self.projects_seen if p.dot_git == "file" and p.git_folder]
+        for project, root, found in self.worktrees:
+            self.tick()
+            newest = max([project.last_used()] + [item.newest for item, _ in found])
+            item = Item("worktree", project.path, root, project.size, newest, project)
+            shared = owners.count(key(project.git_folder)) > 1
+            finished = self.older(newest, "worktree_idle_days") and self.judge(
+                item, functools.partial(self.unfinished_work, project, found, shared), True)
+            for build in self.old_builds(project, found, finished):
+                item.size -= build.size
+                yield build
+            if finished:
+                yield item
+
+    @staticmethod
+    def modules_veto(project, path, veto):
         """Why this node_modules must stay. False: it is not known what made it."""
-        proof = 0.0
-        for name in MODULES_PROOF:
-            with contextlib.suppress(OSError):
-                proof = max(proof, changed(os.stat(long(os.path.join(path, name)))))
-        if not proof:
+        if not any(os.path.lexists(long(os.path.join(path, name))) for name in MODULES_PROOF):
             return False
-        if veto or key(os.path.dirname(path)) not in project.locks:
-            return veto or "has no lockfile to rebuild it from"
-        if newest > proof + 3600:  # tools write to folders such as .cache in it, people to the others
-            for name, st in listing(path) or ():
-                if not name.startswith(".") and self.measure(os.path.join(path, name), st)[1] > proof + 3600:
-                    return "has files that were changed after the installation"
-        return None
+        return veto or (None if key(os.path.dirname(path)) in project.locks else "has no lockfile to rebuild it from")
 
     def committed(self, project, path):
         """Some people commit node_modules or a build folder. Then it is source, not output."""
@@ -821,65 +943,110 @@ class Inspector:
         return "git could not tell me if it is committed" if files is None else \
             "is committed to git" if files else None
 
-    def unfinished_work(self, project):
-        """Why this worktree must stay. None when git has all the work in it."""
-        folder, state = project.path, project.git_folder
-        for name in ("locked", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge",
-                     "rebase-apply", "modules"):
-            if os.path.exists(os.path.join(state, name)):
-                return "is locked" if name == "locked" else f"has unfinished git work ({name})"
-        status = git(folder, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching")
-        if status is None:
+    # ---- is all work in this folder saved somewhere else too?
+
+    def unfinished_work(self, project, found=(), shared=False):
+        """Why this worktree must stay. None when the main repository has all work that is in it."""
+        if not project.record or shared:
+            return "shares git's record of it with another folder"
+        if project.veto:
+            return project.veto
+        for item, veto in found:
+            if veto is not None:
+                return f"{os.path.basename(item.path)} in it " + (veto or "was not made by a package manager I know")
+        for name, reason in ("locked", "is locked"), ("modules", "has submodules"):
+            if os.path.lexists(long(os.path.join(project.record, name))):
+                return reason
+        main = os.path.dirname(os.path.dirname(os.path.dirname(project.record)))
+        return self.unsaved_files(project.path, project.record, [main]) or self.loose_commits(project)
+
+    def unsaved_files(self, folder, state, others):
+        """What in this working folder is not in git. Files that git ignores count too, unless they are
+        build output or one of the other folders has the same file."""
+        for name in UNFINISHED:
+            if os.path.lexists(long(os.path.join(state, name))):
+                return f"has unfinished git work ({name})"
+        status = git(folder, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching",
+                     "--ignore-submodules=none")
+        flags = git(folder, "ls-files", "-v", "-z")
+        if status is None or flags is None:
             return "git could not read it"
-        main = os.path.dirname(os.path.dirname(os.path.dirname(state)))
         for line in filter(None, status.split("\0")):
             if not line.startswith("!! "):
                 return "has changes that are not committed"
             path = line[3:].rstrip("/")
-            full = os.path.normpath(os.path.join(folder, path))
-            if any(key(full) == key(build) for _, build, _ in project.builds):
-                continue  # judged already
-            try:
-                veto = self.measure(full, os.lstat(long(full)))[2]
-            except OSError:
-                return "changed while I looked at it"
-            if veto:
-                return f"has a folder {path} that {veto}"
-            if self.is_generated(folder, path):
-                continue
-            if not self.same_file(full, os.path.normpath(os.path.join(main, path))):
+            if not self.is_generated(folder, path) and not any(self.same_file(
+                    *(long(os.path.normpath(os.path.join(place, path))) for place in (folder, other)))
+                    for other in others):
                 return f"has a file that only exists here: {path}"
-        flags = git(folder, "ls-files", "-v", "-z")
-        if flags is None:
-            return "git could not read it"
+        names = [line[2:] for line in flags.split("\0") if line]
         for line in filter(None, flags.split("\0")):  # files that git was told to ignore changes in
-            if (line[0].islower() or line[0] == "S") and os.path.lexists(os.path.join(folder, line[2:])):
+            if (line[0].islower() or line[0] == "S") \
+                    and os.path.lexists(long(os.path.normpath(os.path.join(folder, line[2:])))):
                 return f"git was told to ignore changes in {line[2:]}"
-        names = git(folder, "ls-files", "-z")
-        filters = git(folder, "check-attr", "--stdin", "-z", "filter", text=names or "")
+        filters = git(folder, "check-attr", "--stdin", "-z", "filter", text="\0".join([*names, ""]))
         if filters is None or set(filters.split("\0")[2::3]) - {"unspecified", "unset", "lfs"}:
             return "has files that git stores in a changed form"
-        if not git(folder, "symbolic-ref", "-q", "HEAD"):  # on no branch, so look at every commit it was ever on
-            try:
-                with open(long(os.path.join(state, "logs", "HEAD")), encoding="utf-8", errors="replace") as fh:
-                    commits = {line.split(" ", 2)[1] for line in fh if line.count(" ") > 1}
-            except OSError:
-                commits = set()
-            if git(folder, "rev-list", "-1", "HEAD", *sorted(commits)[:300], "--not", "--branches", "--remotes",
-                   "--tags") != "":
-                return "has commits that are on no branch"
         return None
 
     @staticmethod
     def is_generated(folder, path):
-        """True for build output by its name, unless git has files in the folder with that name."""
+        """True for build output: by its name, if git ignores all of that folder and has no file in it."""
         parts = path.split("/")
         for number, part in enumerate(parts, 1):
-            if part.lower().endswith((".pyc", ".egg-info")):
+            place = "/".join(parts[:number])
+            if part.lower().endswith(GENERATED_ENDINGS):
                 return True
-            if part.lower() in GENERATED:
-                return git(folder, "ls-files", "-z", "--", "/".join(parts[:number])) == ""
+            if part.lower() in GENERATED or build_kind(part, os.path.normpath(os.path.join(folder, place))):
+                return git(folder, "ls-files", "-z", "--", ":(icase)" + place) == "" \
+                    and git(folder, "check-ignore", "-q", "--", place + "/any-other-file") is not None
         return False
+
+    @staticmethod
+    def loose_commits(project):
+        """Commits that only git's record of this worktree knows. It goes with the worktree."""
+        main = os.path.dirname(os.path.dirname(project.record))
+        here = commits_named_in(*(os.path.join(project.record, name) for name in ("logs", "refs")))
+        # What a branch pointed to once is in the log of that branch. What was fetched is on the server.
+        there = commits_named_in(os.path.join(main, "logs", "refs"), os.path.join(main, "FETCH_HEAD"),
+                                 os.path.join(project.record, "FETCH_HEAD"))
+        lines = [*(here - there), *("^" + name for name in there)]
+        found = git(project.path, "rev-list", "-1", "--ignore-missing", "HEAD", "--stdin", "--not", "--branches",
+                    "--remotes", "--tags", text="\n".join([*lines, ""]))
+        return None if found == "" else "has commits that are on no branch"
+
+    def unsaved(self, folder, going):
+        """What in this repository is not on a server, or None. `going` are the folders that go with it."""
+        project = Project(folder, "file" if os.path.isfile(long(os.path.join(folder, ".git"))) else "folder")
+        remotes = git(folder, "remote", "-v")
+        if remotes is None or not project.git_folder:
+            return "git could not read it"
+        if not os.path.lexists(long(os.path.join(folder, ".git"))):
+            return "is a bare repository"
+        local = [os.path.normpath(url) for url in re.findall(r"\t(?:file:/*(?=[A-Za-z]:|/))?(.+) \(fetch\)", remotes)
+                 if os.path.isabs(url)]
+        for path in local:
+            if any(within(path, place) for place in going):
+                return f"was cloned from {path}, and that goes too"
+        if project.record and not any(within(project.record, place) for place in going):
+            return self.unfinished_work(project)
+        files = self.unsaved_files(folder, project.git_folder, local)
+        if files:
+            return files
+        if git(folder, "rev-list", "-1", "HEAD", "--branches", "--not", "--remotes") != "" \
+                or git(folder, "stash", "list") != "":
+            return "has commits or stashes that are nowhere else"
+        return None
+
+    def as_before(self, item):
+        """Whether an item is still what was judged. Asked before a second try."""
+        try:
+            if item.kind == "worktree":
+                return not self.unfinished_work(item.project)
+            _, newest, veto = self.measure(item.path, os.lstat(long(item.path)), packages=item.kind == "modules")
+            return not veto and newest <= item.newest + 1
+        except OSError:
+            return False
 
     @staticmethod
     def same_file(one, two):
@@ -1020,6 +1187,10 @@ class Inspector:
 
 # ------------------------------------------------------------------ changing things
 
+def why(error):
+    return f"in use or locked: {error.strerror}" if isinstance(error, PermissionError) else str(error.strerror)
+
+
 def remove(path):
     """Delete a file or folder for good. Returns an error text, or None."""
     if not os.path.isdir(long(path)):
@@ -1032,26 +1203,26 @@ def remove(path):
                 with contextlib.suppress(OSError):
                     if WINDOWS and attempt == 1:
                         os.chmod(long(path), stat.S_IWRITE)  # a read-only file
-        return f"in use or locked: {error.strerror}"
+        return why(error)
     # Windows refuses to rename a folder while a program has a file in it open. So the rename
     # makes it all or nothing: a folder in use stays complete.
     doomed = path
     if not path.endswith(GOING):
+        if running_program(path):
+            return "in use: a program in it is running"
         doomed = path + GOING
         try:
             os.rename(long(path), long(doomed))
         except OSError as exc:
-            return f"in use or locked: {exc.strerror}"
+            return why(exc)
     shutil.rmtree(long(doomed), ignore_errors=True)
     if os.path.lexists(long(doomed)):  # read-only things: unlock them, then try again
-        for folder, names, files in os.walk(long(doomed)):
-            for name in files if WINDOWS else names:
-                with contextlib.suppress(OSError):
-                    target = os.path.join(folder, name)
-                    if not is_link(os.lstat(target)):
-                        os.chmod(target, stat.S_IWRITE if WINDOWS else stat.S_IRWXU)
         with contextlib.suppress(OSError):
             os.chmod(long(doomed), stat.S_IRWXU)
+        for place, st in everything_in(doomed):
+            if not is_link(st) and (WINDOWS or stat.S_ISDIR(st.st_mode)):
+                with contextlib.suppress(OSError):
+                    os.chmod(long(place), stat.S_IWRITE if WINDOWS else stat.S_IRWXU)
         shutil.rmtree(long(doomed), ignore_errors=True)
     return f"only partly deleted, the rest is in {doomed}" if os.path.lexists(long(doomed)) else None
 
@@ -1062,47 +1233,82 @@ class LostAndFound:
     def __init__(self, base):
         self.base, self.journal = base, os.path.join(base, "held.jsonl")
 
+    @staticmethod
+    def find(place):
+        """Where a held thing is now. Its name has the ending GOING after a delete that did not finish."""
+        return next((p for p in (place, place + GOING) if os.path.lexists(long(p))), None)
+
     def entries(self):
-        found = []
+        """What the journal knows. "here" is false for things on a disk that is not connected."""
+        found = {}
         with contextlib.suppress(OSError):
             with open(self.journal, encoding="utf-8", errors="surrogateescape") as fh:
                 for line in fh:
                     with contextlib.suppress(ValueError, KeyError, TypeError):  # a line cut off by a crash
                         entry = json.loads(line)
-                        if not os.path.lexists(long(entry["to"])) and os.path.lexists(long(entry["to"] + GOING)):
-                            entry["to"] += GOING  # a delete that was interrupted
-                        entry["here"] = os.path.lexists(long(entry["to"]))
-                        if entry["here"] or not os.path.isdir(os.path.dirname(os.path.dirname(entry["to"]))):
-                            found.append(entry)  # not here, but its disk is missing too: remember it
-        return found
+                        place = entry["to"]
+                        entry = {**{name: entry[name] for name in ("run", "from", "size", "kind", "when")}, **entry,
+                                 "to": self.find(place) or place, "here": bool(self.find(place))}
+                        found.pop(place, None)  # a second try has a second line
+                        if entry["here"] or not os.path.isdir(os.path.dirname(os.path.dirname(place))):
+                            found[place] = entry
+        return list(found.values())
 
     def here(self):
         return [entry for entry in self.entries() if entry["here"]]
 
-    def tidy(self, entries):
-        """Forget what is no longer here."""
+    def tidy(self, before):
+        """Forget what is no longer here, and remove the folders that are empty now."""
         temporary = self.journal + ".new"
-        with open(temporary, "w", encoding="utf-8", errors="surrogateescape") as fh:
-            fh.writelines(json.dumps(e) + "\n" for e in entries if not e["here"] or os.path.lexists(long(e["to"])))
-        os.replace(temporary, self.journal)
-        for folder in {os.path.dirname(e["to"]) for e in entries}:
+        try:
+            with open(temporary, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                fh.writelines(json.dumps(entry) + "\n" for entry in self.entries())
+            os.replace(temporary, self.journal)
+        except OSError:  # a full disk. The old journal does no harm: what is not here does not count.
             with contextlib.suppress(OSError):
-                os.rmdir(long(folder))  # works only when it is empty
+                os.remove(temporary)
+        for run in {os.path.dirname(place) for e in before for place in (e["to"], *e.get("record", ())[1:])}:
+            shelf = os.path.dirname(run)
+            with contextlib.suppress(OSError):
+                os.rmdir(long(run))  # works only when it is empty
+            with contextlib.suppress(OSError):
+                if os.path.basename(shelf).startswith(HELD) and os.listdir(shelf) == [".gitignore"]:
+                    os.remove(os.path.join(shelf, ".gitignore"))
+                    os.rmdir(shelf)
 
     def place_for(self, path, root, run):
-        """A folder on the same disk, because a move to another disk would be a copy."""
-        folder = os.path.join(self.base, "held")
-        os.makedirs(folder, exist_ok=True)
-        if os.stat(folder).st_dev != os.lstat(long(path)).st_dev:
-            folder = os.path.join(root, HELD if WINDOWS else f"{HELD}-{os.getuid()}")
-        os.makedirs(long(os.path.join(folder, run)), mode=0o700, exist_ok=True)
-        return os.path.join(folder, run)
+        """A folder on the same disk, because a move to another disk would be a copy. It is not in a
+        repository if that is possible: `git clean` would empty it there."""
+        disk, shelf = os.lstat(long(path)).st_dev, os.path.join(self.base, "held")
+        os.makedirs(shelf, exist_ok=True)
+        if os.stat(shelf).st_dev != disk:
+            outside = root
+            for above in upward(root):
+                if os.path.lexists(os.path.join(above, ".git")):
+                    outside = os.path.dirname(above)
+            for place in (outside, root):
+                shelf = os.path.join(place, HELD if WINDOWS else f"{HELD}-{os.getuid()}")
+                with contextlib.suppress(OSError):
+                    if os.stat(place).st_dev == disk:
+                        os.makedirs(shelf, mode=0o700, exist_ok=True)
+                        st = os.lstat(shelf)
+                        if not is_link(st) and (WINDOWS or st.st_uid == os.getuid()):  # nobody else prepared it
+                            with open(os.path.join(shelf, ".gitignore"), "w", encoding="utf-8") as fh:
+                                fh.write("*\n")
+                            break
+            else:
+                raise OSError(errno.EXDEV, "there is no place for the lost and found on its disk")
+        os.makedirs(long(os.path.join(shelf, run)), mode=0o700, exist_ok=True)
+        return os.path.join(shelf, run)
 
     def put(self, item, run, number, now):
         """Move an item here. The journal is written first, so a crash loses nothing. A worktree
         comes with git's record of it, so git forgets it now and knows it again after an undo."""
+        if running_program(item.path):
+            return "in use: a program in it is running"
         name = f"{number:06d}-" + re.sub(r"[^\w.-]", "_", os.path.basename(item.path))[:60].rstrip(". ")
-        record = item.project.git_folder if item.kind == "worktree" else None
+        project = item.project if item.project and item.project.path == item.path else None
+        record = project.record if project else None
         try:
             target = os.path.join(self.place_for(item.path, item.root, run), name)
             entry = {"run": run, "from": item.path, "to": target, "size": item.size, "kind": item.kind, "when": now}
@@ -1111,58 +1317,83 @@ class LostAndFound:
                 entry["record"] = [record, os.path.join(shelf, name + ".git-record")]
             with open(self.journal, "a", encoding="utf-8", errors="surrogateescape") as fh:
                 fh.write("\n" + json.dumps(entry) + "\n")  # the first line end closes a line that a crash cut off
-            os.rename(long(item.path), long(target))
+            self.move([(item.path, target), *([entry["record"]] if record else [])])
         except OSError as exc:
-            return f"in use or locked: {exc.strerror}"
-        if record:
-            with contextlib.suppress(OSError):  # git clears a record without a folder by itself
-                os.rename(long(record), long(entry["record"][1]))
+            return why(exc)
         return None
 
-    def expire(self, before):
-        """Delete what came in before this time. Returns the bytes that are now free."""
-        entries = self.entries()
-        old = [e for e in entries if e["here"] and e["when"] <= before]
-        freed = 0
-        for entry in old:
-            if not remove(entry["to"]):
-                freed += entry["size"]
-                if "record" in entry:
-                    remove(entry["record"][1])
-        if old:
-            self.tidy(entries)
-        return freed
+    @staticmethod
+    def move(steps):
+        """Rename all of these, or none."""
+        done = []
+        try:
+            for old, new in steps:
+                os.rename(long(old), long(new))
+                done.append((old, new))
+        except OSError:
+            for old, new in reversed(done):
+                os.rename(long(new), long(old))
+            raise
 
-    def undo(self, run=None):
-        """Put back everything from one run, the last one by default."""
-        entries = self.entries()
-        here = [e for e in entries if e["here"]]
-        run = run or max((e["run"] for e in here), default=None)
-        back, stuck = [], []
-        for entry in (e for e in here if e["run"] == run):
-            record = entry.get("record")
-            try:
-                if entry["to"].endswith(GOING):
-                    raise OSError(0, "it was partly deleted already")
-                if os.path.lexists(long(entry["from"])) or record and os.path.lexists(long(record[1])) \
-                        and os.path.lexists(long(record[0])):
-                    raise FileExistsError(0, "something new is there")
-                os.makedirs(long(os.path.dirname(entry["from"])), exist_ok=True)
-                os.rename(long(entry["to"]), long(entry["from"]))
-                back.append(entry)
-                if record and os.path.lexists(long(record[1])):
-                    os.makedirs(long(os.path.dirname(record[0])), exist_ok=True)
-                    os.rename(long(record[1]), long(record[0]))
-                # Used today, so the next run does not take it again at once.
-                for path in (entry["from"], os.path.join(record[0], "HEAD") if record else None):
-                    if path:
-                        with contextlib.suppress(OSError):
-                            os.utime(long(path), (time.time(),) * 2)
-            except OSError as exc:
-                stuck.append((entry, exc.strerror))
-        if back:
+    def expire(self, before):
+        """Delete what came in before this time. Returns what is gone, and [(entry, error)]."""
+        gone, stuck, entries = [], [], self.entries()
+        for entry in entries:
+            if entry["here"] and entry["when"] <= before:
+                error = remove(entry["to"])
+                record = entry.get("record", (None, None))[1]
+                if not error and record and os.path.lexists(long(record)):
+                    error = remove(record)
+                if error:
+                    stuck.append((entry, error))
+                else:
+                    gone.append(entry)
+        if gone or stuck:
             self.tidy(entries)
+        return gone, stuck
+
+    def undo(self):
+        """Put back everything from the last run. If nothing of it can go back, try the run before."""
+        entries, back, stuck = self.entries(), [], []
+        here = [entry for entry in entries if entry["here"]]
+        for run in sorted({entry["run"] for entry in here}, reverse=True):
+            for entry in reversed([entry for entry in here if entry["run"] == run]):  # a folder before what was in it
+                error = self.put_back(entry)
+                if error:
+                    stuck.append((entry, error))
+                else:
+                    back.append(entry)
+            if back:
+                self.tidy(entries)
+                break
         return back, stuck
+
+    def put_back(self, entry):
+        """Returns an error text, or None."""
+        steps = [(entry["to"], entry["from"])]
+        if entry["to"].endswith(GOING):
+            return "it was partly deleted already"
+        if "record" in entry:  # first, because without it the worktree is of no use to git
+            record, kept = entry["record"]
+            if os.path.lexists(long(kept)):
+                if not os.path.isdir(long(os.path.dirname(os.path.dirname(record)))):
+                    return "the repository it belongs to is not there"
+                steps.insert(0, (kept, record))
+            elif not os.path.lexists(long(record)):
+                return "git's record of it is not there"
+        if any(os.path.lexists(long(new)) for _, new in steps):
+            return "something new is there"
+        try:
+            for _, new in steps:
+                os.makedirs(long(os.path.dirname(new)), exist_ok=True)
+            self.move(steps)
+        except OSError as exc:
+            return why(exc)
+        # Used today, so the next run does not take it again at once.
+        for path in (entry["from"], *(os.path.join(record, "HEAD") for record in entry.get("record", ())[:1])):
+            with contextlib.suppress(OSError):
+                os.utime(long(path), (time.time(),) * 2)
+        return None
 
 
 class Log:
@@ -1219,7 +1450,8 @@ def only_one(base):
 
 
 def clean(inspector, base, kinds, hold, say):
-    """Delete or move everything that may go. Returns {kind: [count, bytes]} and the failures."""
+    """Delete or move everything that may go. Returns {kind: [count, bytes]}, the failures, the bytes
+    that left the lost and found, what was left out, and the path of the log."""
     with Log(base) as log:
         return *clean_with(log, inspector, LostAndFound(base), kinds, hold, say), log.path
 
@@ -1228,16 +1460,17 @@ def clean_with(log, inspector, shelf, kinds, hold, say):
     now = inspector.now
     run, done, failed, left, again = new_run(now), {}, [], {}, []
     log.write(f"START     version {VERSION}")
-    freed = shelf.expire(now - inspector.settings["hold_days"] * DAY)
-    if freed:
-        log.write(f"EXPIRED   {human(freed)} from the lost and found")
+    gone, stuck = shelf.expire(now - inspector.settings["hold_days"] * DAY)
+    for entry in gone:
+        log.write(f"EXPIRED   {human(entry['size']):>8}  {entry['from']}")
+    failed += [(entry["to"], error) for entry, error in stuck]
 
     def handle(number, item):
         """Delete or move one item. Returns an error text, or None."""
         move = KINDS[item.kind][0] == "hold" and hold and inspector.settings["hold_days"]
         error = shelf.put(item, run, number, now) if move else remove(item.path)
         if not error and not move and item.kind == "worktree":
-            remove(item.project.git_folder)
+            remove(item.project.record)
         word = "FAILED   " if error else "HELD     " if move else "DELETED  "
         log.write(f"{word} {human(item.size):>8}  {item.path}" + (f"  ({error})" if error else ""))
         if not error:
@@ -1253,16 +1486,21 @@ def clean_with(log, inspector, shelf, kinds, hold, say):
             total = left.setdefault(item.kind, [0, 0])
             total[0] += 1
             total[1] += item.size
-        elif handle(number, item):
-            again.append((number, item))
-    for number, item in again:  # on a full disk nothing can be moved before something was deleted
-        error = handle(number, item) if os.path.lexists(long(item.path)) else None
+        else:
+            error = handle(number, item)
+            if error:
+                again.append((number, item, error))
+    for number, item, error in again:  # on a full disk nothing can be moved before something was deleted
+        if os.path.lexists(long(item.path)):
+            error = handle(number, item) if inspector.as_before(item) else "changed while I was at work"
+        elif not os.path.lexists(long(item.path + GOING)):
+            continue  # somebody else removed it
         if error:
             failed.append((item.path, error))
     for path, reason, _ in inspector.kept[:2000]:
         log.write(f"KEPT      {path}  ({reason})")
     log.write("DONE")
-    return done, failed, freed, left
+    return done, failed, sum(entry["size"] for entry in gone), left
 
 
 def new_run(now):
@@ -1351,12 +1589,13 @@ def schedule_on(base, settings, at, skip=()):
     else:
         worked, output = linux_on(command, hour, minute)
     if not worked:
-        schedule_off()
+        with contextlib.suppress(Stop):
+            schedule_off()
         raise Stop(f"The system did not accept the daily run: {output}")
     moved = {name: os.environ[name] for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME",
                                                  "XDG_CACHE_HOME", "XDG_DATA_HOME") if os.environ.get(name)}
     with open(os.path.join(base, "daily.json"), "w", encoding="utf-8") as fh:
-        json.dump({"settings": fingerprint(settings), "skip": sorted(skip), "environment": moved}, fh)
+        json.dump({"settings": fingerprint(settings), "at": at, "skip": sorted(skip), "environment": moved}, fh)
 
 
 def ps(text):
@@ -1380,7 +1619,10 @@ def linux_on(command, hour, minute):
             with open(os.path.join(unit_folder(), f"{UNIT}.{ending}"), "w", encoding="utf-8") as fh:
                 fh.write(f"[Unit]\nDescription=Housekeeping for AI coding agents\n\n{text}")
         tool("systemctl", "--user", "daemon-reload")
-        return tool("systemctl", "--user", "enable", "--now", UNIT + ".timer")
+        done = tool("systemctl", "--user", "enable", "--now", UNIT + ".timer")
+        if done[0] and CRON_MARK in tool("crontab", "-l")[1]:  # from a time without systemd
+            write_crontab(other_cron_lines())
+        return done
     line = f"{int(minute)} {int(hour)} * * * {shlex.join(command)}".replace("%", r"\%") + f" {CRON_MARK}\n"
     return write_crontab(other_cron_lines() + line.encode())
 
@@ -1406,8 +1648,9 @@ def write_crontab(lines):
 
 
 def schedule_off():
+    output = ""
     if WINDOWS:
-        tool("powershell", "-NoProfile", "-NonInteractive", "-Command",
+        _, output = tool("powershell", "-NoProfile", "-NonInteractive", "-Command",
              f"Unregister-ScheduledTask -TaskName {ps(TASK)} -Confirm:$false")
     elif MAC:
         tool("launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}")
@@ -1419,7 +1662,17 @@ def schedule_off():
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(unit_folder(), f"{UNIT}.{ending}"))
         if CRON_MARK in tool("crontab", "-l")[1]:
-            write_crontab(other_cron_lines())
+            _, output = write_crontab(other_cron_lines())
+    for _ in range(10):
+        if not is_scheduled():
+            return
+        time.sleep(0.5)
+    raise Stop(f"The system did not remove the daily run. {output}".strip())
+
+
+def daily_text(at, skip):
+    """The daily run in words."""
+    return f"every day at {at}" + (f", without {', '.join(KINDS[kind][2] for kind in sorted(skip))}" if skip else "")
 
 
 def same_text(one, two):
@@ -1459,6 +1712,8 @@ def look(inspector, kinds):
             step()
         except OutOfTime:
             inspector.unfinished.append(name)
+    waited = [entry for entry in LostAndFound(inspector.base).here()
+              if entry["when"] <= inspector.now - inspector.settings["hold_days"] * DAY]
     for group in groups.values():
         group["biggest"] = sorted(group["biggest"], key=lambda b: -b["bytes"])[:50]
     in_kind = {what: {k: g for k, g in groups.items() if KINDS[k][0] == what} for what in ("delete", "hold")}
@@ -1468,6 +1723,7 @@ def look(inspector, kinds):
         "disks": disks([home(), *inspector.roots, *inspector.temps]),
         "projects": inspector.roots, "temp": inspector.temps, "not_finished": inspector.unfinished,
         "delete": in_kind["delete"], "hold": in_kind["hold"],
+        "waited_long_enough": {"count": len(waited), "bytes": sum(entry["size"] for entry in waited)},
         "copies": inspector.copies(),
         "runaways": [{"path": p, "bytes": b, "may_be_growing": g} for p, b, g in
                      sorted(inspector.runaways, key=lambda r: -r[1]) if going.isdisjoint(upward(key(p)))],
@@ -1477,6 +1733,7 @@ def look(inspector, kinds):
         "kept": [{"path": p, "reason": r, "bytes": b} for p, r, b in
                  sorted(inspector.kept, key=lambda k: -k[2])[:200]],
         "kept_count": len(inspector.kept),
+        "unreadable": inspector.unreadable[:50],
     }
 
 
@@ -1521,14 +1778,21 @@ def render(found, hold_days):
     if found["not_finished"]:
         add(f"Time ran out in {' and '.join(found['not_finished'])}, so the real numbers are higher.")
         add("Use --seconds 600 for a full look, or name the folders to look at.")
+    if not projects:
+        add("Your agents remember no project folder that is still there. Name the folder with your projects:")
+        add("scan FOLDER")
     now, later = (sum(g["bytes"] for g in found[what].values()) for what in ("delete", "hold"))
     if now + later:
         add("")
         split = f": {human(now)} at once, {human(later)} through the lost and found." if now else \
             ", all of it through the lost and found."
         add(f"I can clear {human(now + later)}" + (split if later and hold_days else "."))
+    waited = found["waited_long_enough"]
+    if waited["count"]:
+        add(f"A clean also deletes for good what has waited {days_text(hold_days)} in the lost and found: "
+            f"{waited['count']:,} thing{'s' * (waited['count'] != 1)}, {human(waited['bytes'])}.")
     if found["delete"]:
-        title("CAN GO NOW", now, "Rebuilds itself when you need it again.")
+        title("CAN GO NOW", now, "The next build or install makes these again. `undo` does not.")
         groups(found["delete"])
     if found["hold"]:
         note = f"`undo` brings these back. The first clean after {days_text(hold_days)} deletes them." if hold_days \
@@ -1537,7 +1801,7 @@ def render(found, hold_days):
         groups(found["hold"])
     if not found["delete"] and not found["hold"]:
         add("")
-        add("Nothing to clear. The room is tidy.")
+        add("Found nothing that is old enough to clear.")
     if found["copies"]:
         title("SAME PROJECT, SEVERAL COPIES", 0, "Your call. Sizes include the build folders from above.")
         for copy in found["copies"][:5]:
@@ -1560,11 +1824,14 @@ def render(found, hold_days):
             f"{human(size)} in {KINDS[kind][2]}" for kind, size in found["in_use"].items()))
     if found["kept_count"]:
         many = found["kept_count"]
-        title("OLD, BUT KEPT", 0, f"{many:,} things. Each one has a reason to stay." if many > 1 else
-              "One thing. It has a reason to stay.")
+        title("OLD, BUT KEPT", 0, f"{many:,} things, the biggest first." if many > 1 else "1 thing.")
         for item in found["kept"][:5]:
             add(f"          {short(item['path'])}")
             add(f"              {item['reason']}")
+    if found["unreadable"]:
+        add("")
+        add(f"Folders that I could not read, so I left them alone: {short(found['unreadable'][0])}"
+            + (f" and {len(found['unreadable']) - 1} more" if len(found["unreadable"]) > 1 else ""))
     return "\n".join(lines)
 
 
@@ -1572,7 +1839,9 @@ def summary(done, failed, freed, left, log_path, hold_days):
     lines = [""]
     deleted = sum(size for kind, (_, size) in done.items() if KINDS[kind][0] == "delete" or not hold_days)
     held = sum(size for _, size in done.values()) - deleted
-    lines.append(f"Deleted:             {human(deleted + freed)}")
+    lines.append(f"Deleted:             {human(deleted)}")
+    if freed:
+        lines.append(f"From lost and found: {human(freed)}, deleted for good. It had waited long enough.")
     if held:
         lines.append(f"In lost and found:   {human(held)}. `undo` brings it back. The first clean after "
                      f"{days_text(hold_days)} deletes it, `held --empty` does so now.")
@@ -1580,9 +1849,10 @@ def summary(done, failed, freed, left, log_path, hold_days):
         lines.append("Left out:            " + ", ".join(
             f"{count} {KINDS[kind][1 if count == 1 else 2]} ({human(size)})" for kind, (count, size) in left.items()))
     if failed:
-        lines.append(f"Could not touch:     {len(failed)}, mostly because a program has them open.")
+        lines.append(f"Could not clear:     {len(failed)}")
+        lines += [f"  {short(path)}  ({error})" for path, error in failed[:5]]
     for disk in disks([home()]):
-        lines.append(f"{disk['name'] + ':':<20} {human(disk['free'])} free of {human(disk['total'])}")
+        lines.append(f"{disk['name'].rstrip(':') + ':':<20} {human(disk['free'])} free of {human(disk['total'])}")
     return "\n".join([*lines, f"Log:                 {log_path}"])
 
 
@@ -1604,12 +1874,16 @@ def rules_in(path, add):
     """Add, renew or remove the rules in an instruction file. The rest of it stays as it is."""
     path = os.path.realpath(os.path.expanduser(path))
     text = ""
+    if os.path.isdir(path):
+        raise Stop(f"{path} is a folder. Name the file that your agent reads.")
     if os.path.exists(path):
         try:
             with open(path, encoding="utf-8", newline="") as fh:
                 text = fh.read()
         except UnicodeDecodeError:
             raise Stop(f"{path} is not UTF-8 text, so I left it alone.") from None
+        except OSError as exc:
+            raise Stop(f"Cannot read {path}: {exc.strerror}") from None
     elif not add:
         raise Stop(f"File not found: {path}")
     marks = re.findall(re.escape(RULES_START) + "|" + re.escape(RULES_END), text)
@@ -1624,9 +1898,11 @@ def rules_in(path, add):
         rest = rest.rstrip("\r\n") + end_of_line * 2 + rules if rest.strip() else rules
     elif rest == text:
         return False
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     temporary = path + ".housekeeping-new"
     try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):  # from a run that failed
+            os.chmod(temporary, stat.S_IWRITE | stat.S_IREAD)
         with open(temporary, "w", encoding="utf-8", newline="") as fh:  # written whole before it takes the place
             fh.write(rest)
         if os.path.exists(path):
@@ -1634,6 +1910,7 @@ def rules_in(path, add):
         os.replace(temporary, path)
     except OSError as exc:
         with contextlib.suppress(OSError):
+            os.chmod(temporary, stat.S_IWRITE | stat.S_IREAD)
             os.remove(temporary)
         raise Stop(f"Could not write {path}: {exc.strerror}") from None
     return True
@@ -1656,45 +1933,50 @@ def linked_worktrees(folder):
 def do_hold(paths, settings, base, unsaved_ok):
     """Move folders that the user picked, such as extra project copies, to the lost and found."""
     now, chosen = time.time(), []
-    run = new_run(now)
+    paths = outermost(os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))),
+                                   os.path.basename(os.path.normpath(path))) for path in paths)
+    inspector = Inspector(settings, base, now=now)
+    # A project that the user picked may go. The folders above it may not.
+    inspector.main_folders -= {key(p) for p in inspector.roots if key(p) in {key(path) for path in paths}}
     for path in paths:
-        path = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))),
-                            os.path.basename(os.path.normpath(path)))
         if not os.path.lexists(long(path)):
             raise Stop(f"Not found: {path}")
-        inspector = Inspector(settings, base, now=now)
-        if path in inspector.roots:  # a project the user picked may go, the folders above it may not
-            inspector.main_folders.discard(key(path))
+        st, repos = os.lstat(long(path)), []
         reason = inspector.refusal(path, os.path.dirname(path), True)
-        size, _, veto = inspector.measure(path, os.lstat(long(path)))
-        if not reason and veto and not veto.startswith("contains a git"):
-            reason = veto
-        if reason:
-            raise Stop(f"I will not move {path}: it {reason}")
-        others = [other for other in linked_worktrees(path) if not within(other, path)]
+        size, _, veto = inspector.measure(path, st, repos=repos)
+        if reason or veto:
+            raise Stop(f"I will not move {path}: it {reason or veto}")
+        others = [other for repo in repos for other in linked_worktrees(repo) if not within(other, path)]
         if others:
             raise Stop(f"I will not move {path}: these worktrees need it: {', '.join(others)}")
-        if os.path.lexists(os.path.join(path, ".git")) and not unsaved_ok:
-            if git(path, "status", "--porcelain") != "":
-                raise Stop(f"{path} has changes that are not committed. Commit them, or add --even-unsaved.")
-            if git(path, "log", "--branches", "--not", "--remotes", "--format=%h", "-1") != "" \
-                    or git(path, "stash", "list") != "":
-                raise Stop(f"{path} has commits or stashes that are nowhere else. Push them, or add --even-unsaved.")
-        chosen.append((path, size))
-    shelf = LostAndFound(base)
-    for number, (path, size) in enumerate(chosen, 1):
-        error = shelf.put(Item("picked", path, os.path.dirname(path), size), run, number, now)
-        with Log(base) as log:
+        if not unsaved_ok:
+            if stat.S_ISDIR(st.st_mode) and path not in repos:
+                raise Stop(f"{path} is not a git repository, so I cannot tell if its files are saved somewhere else. "
+                           "Look at them, or add --even-unsaved.")
+            for repo in repos:
+                reason = inspector.unsaved(repo, paths)
+                if reason:
+                    raise Stop(f"{repo} {reason}. Nothing was moved. Save it first, or add --even-unsaved.")
+        dot_git = os.path.join(path, ".git")
+        chosen.append((path, size, Project(path, "file" if os.path.isfile(long(dot_git)) else None)))
+    run, moved = new_run(now), 0
+    with Log(base) as log:
+        for number, (path, size, project) in enumerate(chosen, 1):
+            error = LostAndFound(base).put(Item("picked", path, os.path.dirname(path), size, now, project),
+                                           run, number, now)
+            moved += not error
             log.write(f"{'FAILED   ' if error else 'HELD     '} {human(size):>8}  {path}  {error or ''}")
-        print(f"Could not move {path}: {error}" if error else
-              f"Moved {human(size)} to the lost and found: {path}")
-    print("`undo` brings back what this command moved.")
+            print(f"Could not move {path}: {error}" if error else
+                  f"Moved {human(size)} to the lost and found: {path}")
+    if moved:
+        print("`undo` brings back what this command moved.")
+    return 0 if moved == len(chosen) else 1
 
 
 def pick_kinds(only, skip):
     kinds = set(KINDS)
     for names, keep in ((only, True), (skip, False)):
-        if names:
+        if names and names != "none":
             wanted = {n.strip() for n in names.split(",")}
             if wanted - set(KINDS):
                 raise Stop(f"Unknown kind: {', '.join(sorted(wanted - set(KINDS)))}. Kinds: {', '.join(KINDS)}")
@@ -1746,15 +2028,15 @@ def run_command(args):
 
     elif args.command == "hold":
         with only_one(base):
-            do_hold(args.folders, settings, base, args.even_unsaved)
+            return do_hold(args.folders, settings, base, args.even_unsaved)
 
     elif args.command == "undo":
         with only_one(base), Log(base) as log:
             back, stuck = shelf.undo()
             for entry in back:
                 log.write(f"RESTORED  {human(entry['size']):>8}  {entry['from']}")
-        print(f"Put back {len(back)} thing{'s' * (len(back) != 1)}, {human(sum(e['size'] for e in back))}."
-              if back or stuck else "The lost and found is empty.")
+        print(f"Put back {len(back)} thing{'s' * (len(back) != 1)}, {human(sum(e['size'] for e in back))}." if back
+              else "Put back nothing." if stuck else "The lost and found is empty.")
         for entry in sorted(back, key=lambda e: -e["size"])[:20]:
             print(f"  {human(entry['size']):>8}  {short(entry['from'])}")
         for entry, reason in stuck[:20]:
@@ -1762,9 +2044,14 @@ def run_command(args):
 
     elif args.command == "held":
         if args.empty:
-            with only_one(base):
-                print(f"Freed {human(shelf.expire(float('inf')))}.")
-            return 0
+            with only_one(base), Log(base) as log:
+                gone, stuck = shelf.expire(float("inf"))
+                for entry in gone:
+                    log.write(f"EMPTIED   {human(entry['size']):>8}  {entry['from']}")
+            print(f"Freed {human(sum(entry['size'] for entry in gone))}.")
+            for entry, error in stuck:
+                print(f"  Could not delete {entry['to']} ({error})")
+            return 1 if stuck else 0
         entries = shelf.here()
         print(f"{len(entries)} thing{'s' * (len(entries) != 1)} in the lost and found, "
               f"{human(sum(e['size'] for e in entries))}.")
@@ -1783,8 +2070,11 @@ def run_command(args):
 
     elif args.command == "schedule":
         if args.what == "on":
-            schedule_on(base, settings, args.at, set(KINDS) - pick_kinds(None, args.skip))
-            print(f"On. Every day at {args.at}, with the settings in {write_settings(base)}")
+            before = agreed(base)  # what was agreed to stays, unless there is something new
+            at = args.at or before.get("at", "04:00")
+            skip = set(before.get("skip", ())) if args.skip is None else set(KINDS) - pick_kinds(None, args.skip)
+            schedule_on(base, settings, at, skip)
+            print(f"On: {daily_text(at, skip)}. The settings are in {write_settings(base)}")
         elif args.what == "off":
             schedule_off()
             with contextlib.suppress(OSError):
@@ -1793,10 +2083,9 @@ def run_command(args):
         else:
             text = "The daily run is off."
             if is_scheduled():
-                text = "The daily run is on."
+                text = f"The daily run is on: {daily_text(agreed(base).get('at', '?'), agreed(base).get('skip', ()))}."
                 if agreed(base).get("settings") != fingerprint(settings):
-                    text = "The daily run is on, but the settings changed. It only looks until you run " \
-                           "`schedule on` again."
+                    text += " The settings changed since then, so it only looks until you run `schedule on` again."
                 elif not same_text(os.path.join(base, "housekeeping.py"), __file__):
                     text += " It uses another version of this script. Run `schedule on` again to renew it."
             print(text)
@@ -1805,22 +2094,28 @@ def run_command(args):
         print(write_settings(base))
 
     elif args.command == "uninstall":
-        held = shelf.here()
-        if held and not args.yes:
-            raise Stop(f"{len(held)} things are in the lost and found. Run `undo` or `held --empty` first, "
-                       "or add --yes to delete them.")
-        shelf.expire(float("inf"))
-        schedule_off()
-        for name in ("housekeeping.py", "settings.ini", "daily.json", "held.jsonl", "running"):
-            with contextlib.suppress(OSError):
-                os.remove(os.path.join(base, name))
-        for name in ("logs", "held", ""):
-            path = os.path.join(base, name).rstrip(os.sep)
-            if name == "logs":
-                for log in glob.glob(os.path.join(glob.escape(path), "????-??-??.log")):
-                    os.remove(log)
-            with contextlib.suppress(OSError):
-                os.rmdir(path)
+        with only_one(base):
+            held = shelf.entries()
+            away = sum(not entry["here"] for entry in held)
+            if held and not args.yes:
+                where = f", {away} of them on a disk that is not connected" if away else ""
+                raise Stop(f"{len(held)} things are in the lost and found{where}. Run `undo` or `held --empty` first, "
+                           "or add --yes to delete what is here and forget the rest.")
+            _, stuck = shelf.expire(float("inf"))
+            if stuck:
+                raise Stop("Removed nothing else, because I could not empty the lost and found:\n" + "\n".join(
+                    f"  {entry['to']} ({error})" for entry, error in stuck))
+            schedule_off()
+            for path in (*(os.path.join(base, name) for name in ("housekeeping.py", "settings.ini", "daily.json",
+                                                                 "held.jsonl")),
+                         *glob.glob(os.path.join(glob.escape(base), "logs", "????-??-??.log"))):
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            for name in ("logs", "held"):
+                with contextlib.suppress(OSError):
+                    os.rmdir(os.path.join(base, name))
+        with contextlib.suppress(OSError):
+            os.rmdir(base)
         print("Removed the daily run, the settings and the logs. If you added the house rules to a file, "
               "`rules --remove FILE` takes them out. Your agent removes the skill itself.")
     return 0
@@ -1861,8 +2156,8 @@ def main(argv=None):
     group.add_argument("--remove", metavar="FILE")
     sub = command("schedule", "clean once a day")
     sub.add_argument("what", choices=["on", "off", "status"])
-    sub.add_argument("--at", default="04:00", help="time of day (default 04:00)")
-    sub.add_argument("--skip", metavar="KINDS", help="kinds that the daily run leaves alone")
+    sub.add_argument("--at", metavar="HH:MM", help="time of day (default 04:00)")
+    sub.add_argument("--skip", metavar="KINDS", help="kinds that the daily run leaves alone, `none` for no kind")
     command("settings", "write the settings file if there is none, and print where it is")
     command("uninstall", "remove the daily run, settings and logs").add_argument("--yes", action="store_true")
 

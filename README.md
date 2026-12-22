@@ -2,26 +2,20 @@
 
 # Agent Housekeeping
 
-Claude Code, Codex, Cursor and the others copy your project, build it, test it and leave. The copies stay on your
-disk, with gigabytes of build output in each one.
+Claude Code, Codex, Cursor and the others copy your project, build it, test it, and leave the copy on your disk. Each
+one can hold gigabytes of build output. Nobody deletes them, because no agent knows what the last one left.
 
-Housekeeping is a skill for your agent. It finds what was left behind, shows you what takes the space, and clears it
-after you say yes. It deletes only what rebuilds itself. Everything else waits 7 days in a lost and found, and `undo`
-brings it back. Windows, macOS and Linux.
-
-<p align="center"><img src="docs/scan.svg" alt="Report of a scan: 48.3 GB to clear, with the biggest folders, extra project copies and one file that is still growing" width="760"></p>
-
-<p align="center"><sub>Real output, made-up computer (<a href="docs/picture.py">docs/picture.py</a> builds it).</sub></p>
+Housekeeping is a skill that teaches your agent to clean up. It shows you what was left behind and how big it is. After
+your yes it deletes build output, which the next build makes again. Old sessions, logs and worktrees wait 7 days in a
+lost and found, and `undo` brings them back. Windows, macOS and Linux.
 
 ## Get it
-
-Looking changes nothing. It is [one Python file](skills/housekeeping/scripts/housekeeping.py) without network code, so
-you can read it before you run it.
 
 Paste this to your agent:
 
 ```
-Install the skill from https://github.com/phemonenon-sys/agent-housekeeping and run it. Show me the list before you clean anything.
+Install the skill from https://github.com/phemonenon-sys/agent-housekeeping
+Then run it and show me the list. Clean nothing before I say yes.
 ```
 
 Or install it yourself. This needs [Node.js](https://nodejs.org) 22.20 or newer, and asks for which agents:
@@ -30,10 +24,16 @@ Or install it yourself. This needs [Node.js](https://nodejs.org) 22.20 or newer,
 npx skills add phemonenon-sys/agent-housekeeping -g
 ```
 
-Then type `/housekeeping` in Claude Code or `$housekeeping` in Codex. In Claude Code, "my disk is full" works too.
+Then type `/housekeeping` in Claude Code or `$housekeeping` in Codex. You get a list like this one, and looking changes
+nothing:
 
-The skill itself needs Python 3.9 or newer. Macs with the developer tools and most Linux systems have it. For Windows
-it is on [python.org](https://www.python.org/downloads/).
+<p align="center"><img src="docs/scan.svg" alt="Report of a scan: 48.3 GB to clear, with the biggest folders, extra project copies and one file that may still be growing" width="760"></p>
+
+<p align="center"><sub>Real output from a made-up computer. <a href="docs/picture.py">docs/picture.py</a> builds it.</sub></p>
+
+The skill is [one Python file](skills/housekeeping/scripts/housekeeping.py) without packages and without network code. It
+needs Python 3.9 or newer. Macs with the developer tools and most Linux systems have it. For Windows it is on
+[python.org](https://www.python.org/downloads/).
 
 <details>
 <summary>As a Claude Code plugin, or without any agent</summary>
@@ -44,6 +44,8 @@ Plugin, inside Claude Code:
 /plugin marketplace add phemonenon-sys/agent-housekeeping
 /plugin install housekeeping@agent-housekeeping
 ```
+
+There the command is `/housekeeping:housekeeping`.
 
 Without an agent. The first line downloads it, the second only looks, the third shows the report and asks:
 
@@ -62,16 +64,15 @@ On Windows, write `py` instead of `python3`.
 A Claude Code user needed 20 minutes to log on to Windows. It looked like a dying SSD, so they reinstalled Windows
 and lost the work they had open. Three days later the problem was back. The cause was the agent's temp folder:
 [3.8 million files, 610 GB, from two days of work](https://github.com/anthropics/claude-code/issues/113268).
-After they deleted it, logging on took 7 seconds. (Housekeeping waits 7 days before it takes such a folder, because the
-agent may come back to it. If yours fills faster, set `temp_idle_days = 1` in the settings.)
+After they deleted it, logging on took 7 seconds.
 
 I wrote this tool after my own 2 TB drive filled up. My temp folder had 1.49 million entries in it, most of them from
 agent runs.
 
-Agents work in copies, and that is a good habit: a copy cannot break your project. But the agent that made the copy is
-gone when its session ends, and the next one does not know that the copy exists. So it stays, and it is much bigger
-than your code. In [one worktree that somebody measured](https://github.com/anthropics/claude-code/issues/91246), the
-code was 120 MB and the folder was 6.3 GB. The rest was build output and `node_modules`.
+Agents often work in a copy, so that they cannot break your project. When the session ends, the copy stays. The next
+agent does not know about it and makes a new one. And a copy is much bigger than your code: in
+[one worktree that somebody measured](https://github.com/anthropics/claude-code/issues/91246), the code was 120 MB and
+the folder was 6.3 GB. The rest was build output and `node_modules`.
 
 Other people found this on their disks:
 
@@ -84,50 +85,58 @@ Other people found this on their disks:
 | [27 forgotten worktrees](https://github.com/anthropics/claude-code/issues/63087) | 80 GB | Moves the ones where all work is committed to the lost and found. |
 
 Agents do clear some of this themselves. Claude Code deletes old session files after 30 days, and Codex keeps its last
-15 worktrees. That covers the files an agent keeps track of. It does not cover a copy made with `git clone`, or the
-build folder in it.
+15 worktrees. Neither of them deletes a copy that was made with `git clone`, or the build folder in it.
 
 ## What goes and what stays
 
-The agent only runs a script and talks to you. The script decides what may go, by two fixed rules:
+Your agent runs a script and talks to you. The script decides what may go, not the agent:
 
-1. **Something that rebuilds itself, and proves it, is deleted.** A folder called `target` proves nothing. A folder
-   called `target` with Cargo's own tag file in it, in a project with a `Cargo.toml`, does.
-2. **Something old that does not rebuild goes to the lost and found.** `undo` puts it back.
+- **Build output is deleted**, but only if a file in it shows which tool made it. The name is not enough: a folder that
+  is called `target` could be anything.
+- **Other old things go to the lost and found.** `undo` puts them back.
 
-| | Needs to be true | Unchanged for |
+| What | Only if | Unchanged for |
 | --- | --- | --- |
 | **Deleted** | | |
-| Rust build folders, with the programs in them | Cargo's tag file is in it, and the project is there | 3 days |
-| `node_modules` | a package manager made it, its lockfile is beside it, nobody edited it by hand | 30 days, with the whole project |
+| Rust build folders, with the programs in them | Cargo's own tag file is in it, and there is a `Cargo.toml` for it | 3 days |
+| `node_modules` | a package manager made it, its lockfile is beside it, nobody edited a package by hand | 30 days, with the whole project |
 | pytest, mypy and ruff caches | the tool's tag file is in it | 3 days |
-| `tmp_pack_*` files in `.git` | git's name for unfinished files | 3 days |
+| `tmp_pack_*` files in `.git` | they are git's own unfinished files, which git never reads | 3 days |
 | **Lost and found** | | |
-| Agent worktrees | nothing uncommitted, no commit without a branch, no other file that exists only there (build output does not count) | 7 days |
-| Session folders in the temp folder, agent logs | no git repository in it, no program is using it | 7 days |
-| Rust build folders whose project is gone, WSL crash dumps | | 3 days |
-| The rest of the temp folder, on Windows only | no git repository in it, no program is using it | 7 days |
+| Agent worktrees | everything is committed, every commit is on a branch, and no other file exists only there | 7 days |
+| Session folders in the temp folder | no git repository in it, no program at work in it | 7 days |
+| Agent logs, failed Codex updates | | 7 days |
+| Rust build folders without a project, WSL crash dumps | | 3 days |
+| On Windows, everything else in the temp folder | no git repository in it, no program at work in it | 7 days |
+
+In a worktree, folders that git ignores and that are called `build`, `dist`, `out`, `.venv` or similar count as build
+output, whatever is in them. They wait in the lost and found with the worktree.
 
 It never touches your chats or your agents' memory and settings, and it leaves the source code in your project folders
-alone. What is committed to git stays, whatever it is called. So does everything the script cannot read or check, and
-the report says why. To protect a folder yourself, put an empty file named `.do-not-disturb` in it.
+alone. What is committed to git stays, whatever it is called. What the script cannot read or check stays too. The report
+lists old things that stay, with the reason. To protect a folder yourself, put an empty file named `.do-not-disturb` in
+it.
 
 On Windows, do not keep your own work in the temp folder. Old things there are moved, whoever made them.
 
-You get the space of deleted things at once. The lost and found still takes up space: the first clean after 7 days
-deletes what is in it. If your disk is full now, look through the list and run `held --empty`.
+**Where it looks:** in the project folders that Claude Code, Codex, Cursor, VS Code and Windsurf remember, in copies
+beside them such as `app-test` beside `app`, in the folders where agents keep worktrees and logs, and in the temp
+folder. For other places, name them: `scan "D:\work"`.
 
-Cleaning looks again at everything, so it can find more than a scan that ran out of time. Every path is written to a
-log in `.housekeeping/logs` in your home folder.
+**When you get the space:** for deleted things at once. The lost and found still takes up space, until the first clean
+after 7 days deletes what is in it. If your disk is full now, look through the list and run `held --empty`. Things from
+another disk wait on that disk, in a folder named `.housekeeping-held`.
 
-## So that it stays clean
+Every path that was deleted, moved or put back is in a log in `.housekeeping/logs` in your home folder, for 60 days.
+
+## Keep it clean
 
 **House rules.** [Eight short rules](skills/housekeeping/references/house-rules.md) for your `CLAUDE.md` or `AGENTS.md`,
-such as "Never copy a whole project to try something. Use one git worktree, reuse it for every attempt, and remove it
-when you finish." The skill offers to add them for you. Agents forget rules now and then, so there is a second part.
+such as "Never copy a whole project to try something. Use one git worktree or one working copy, reuse it for every
+attempt, and remove it when you finish." The skill offers to add them for you.
 
-**Daily run.** `schedule on` cleans every day at 04:00 with the same checks. It is off until you ask for it. If the
-settings change afterwards, it only looks until you switch it on again.
+**Daily run.** Agents forget rules, so `schedule on` cleans every day at 04:00 with the same checks. It is off until you
+ask for it. If the settings change afterwards, it only looks until you switch it on again.
 
 ## Commands
 
@@ -136,9 +145,9 @@ Your agent runs these for you. You can also say `/housekeeping undo`, or run the
 ```
 scan                   look, change nothing
 clean                  show the report, ask, clean
-undo                   put back everything the last run moved away
+undo                   put back everything the last run moved away, again for the run before
 held                   what is in the lost and found, --empty deletes it now
-hold FOLDER ...        move project copies there, if their work is committed and pushed
+hold FOLDER ...        move project copies there, after a check that everything in them is pushed
 rules --add FILE       add the house rules to a file, --remove takes them out again
 schedule on|off        the daily run
 settings               where the settings file is: days, project folders, protected folders
@@ -155,8 +164,11 @@ uninstall              remove the daily run, settings and logs
 
 ## Questions
 
-**Can it hurt an agent that is working right now?** It leaves alone what changed in the last days. On Windows a folder
-in use cannot be moved, so it stays complete. On macOS and Linux the script asks the system which files are open.
+**Can it hurt an agent that is working right now?** It leaves alone what changed in the last days, and folders in which a
+program has a file open or is running.
+
+**My disk fills up faster than that.** Set `temp_idle_days = 1` in the settings. This counts for agent sessions and logs,
+and on Windows for everything in the temp folder.
 
 **Does it send anything anywhere?** No. It is one Python file without packages and without network code.
 [Read it.](skills/housekeeping/scripts/housekeeping.py)

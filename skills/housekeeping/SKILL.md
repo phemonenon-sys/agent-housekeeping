@@ -2,8 +2,8 @@
 name: housekeeping
 description: >-
   Finds and clears what AI coding agents leave on the disk: build folders in forgotten project copies,
-  finished git worktrees, old session and temp folders, runaway logs. Shows the list first, asks, then
-  cleans, with undo for everything that cannot rebuild itself. Use when the user says the disk is full,
+  finished git worktrees, old session and temp folders, old logs. Shows the list first, asks, then
+  cleans. What the next build cannot make again waits 7 days, with undo. Use when the user says the disk is full,
   asks where the space went, wants to clean up after Claude Code, Codex, Cursor, Gemini CLI or other
   agents, asks about leftover worktrees, node_modules, target or temp folders, wants agents to tidy up
   after themselves, or says "housekeeping". Don't use for cleaning up code or for deleting files that
@@ -28,15 +28,18 @@ If the user named an action (`undo`, `rules`, `schedule on`, ...), do only that 
 ## Steps
 
 1. **Look.** Run `scan`. It changes nothing and stops after 100 seconds. If the report says that time ran out, run
-   `scan --seconds 900` in the background before you ask anything, and tell the user it takes some minutes. To look
-   at other project folders than the ones the user's agents remember, add them: `scan "D:\work"`. The temp folder
-   and agent logs are always included.
+   `scan --seconds 900` in the background before you ask anything, and tell the user it takes some minutes.
+   It looks in the project folders that the user's agents remember. If it found none, or one that the user works in is
+   missing, ask where the projects are. `scan "D:\work" "D:\other"` looks in these folders instead of the remembered
+   ones, so name all of them. The temp folder and agent logs are always included.
 
 2. **Show.** Tell the user in plain words how full the disk is, how much can go at once, how much goes to the lost
-   and found, and what takes the most space. Name the three biggest paths. The report shows only the biggest things;
-   `scan --json` lists up to 50 of each kind if the user wants to see more. If a file MAY STILL BE GROWING, say that
-   first: its path names the project and session, and stopping that agent matters more than cleaning. Once it has
-   stopped, `hold "FILE"` moves the file away.
+   and found, and what takes the most space. Name the three biggest paths. If the report says that a clean also deletes
+   something for good that has waited in the lost and found, say that too: every clean does it, also with `--only`.
+   The report shows only the biggest things. `scan --json` lists up to 50 of each kind.
+   If a file MAY STILL BE GROWING, say that first. Its path names the project and session, and stopping that agent
+   matters more than cleaning. Once it has stopped, `hold "FILE"` moves a file from the temp folder or a log folder to
+   the lost and found. Files in the Codex folder are its chats and databases: leave them.
 
 3. **Ask once.** "Shall I clean this up?" Wait for a clear yes. If the user has said yes to only a part, use
    `--only` or `--skip` with these kinds: `cargo`, `modules`, `cache`, `pack`, `leftover` (deleted), `worktree`,
@@ -46,39 +49,43 @@ If the user named an action (`undo`, `rules`, `schedule on`, ...), do only that 
    background if your commands have a time limit. If your commands run in a sandbox (Codex does this by default), ask
    for approval to run this one outside of it: it works on folders outside the project.
 
-5. **Report.** Say what was deleted, what waits in the lost and found, and what could not be touched. Things in the
-   lost and found still take up space. The first clean after 7 days deletes them, and `held --empty` does it now. If
-   the disk is nearly full, offer that, and say that it cannot be undone.
+5. **Report.** Say what was deleted, what waits in the lost and found, and what could not be cleared. If `node_modules`
+   went, say that these projects need an install (`npm install`, `pnpm install`, ...) before they run again.
+   The lost and found still takes up space. The first clean after 7 days deletes what is in it, and `held --empty` does
+   it now. If the disk is nearly full, offer that. Say that it empties everything in there and cannot be undone.
 
 ## Then offer, one at a time
 
-- **Extra project copies.** The report lists several clones of one project. Propose to keep the one that was used
-  last, name the others, and after a yes move them all with one command: `hold "FOLDER1" "FOLDER2"`. It refuses when
-  work in one is not committed or pushed. Tell the user what is unsaved. Add `--even-unsaved` only when the user says
-  that this work may go.
+- **Extra project copies.** The report lists several clones of one project. Ask which one is the user's own project and
+  always keep that one. It is probably the one without an ending such as `-test`, `-copy` or `-2`. Show path, size and
+  age of the others. After a yes, move them with one command: `hold "FOLDER1" "FOLDER2"`. It refuses when something in
+  them is not committed and pushed, or when git ignores a file that exists only there, such as `.env`. Tell the user
+  what it named. Add `--even-unsaved` only when the user says that this work may go.
 - **House rules.** Eight short rules that make agents clean up after themselves. Show them with `rules`. After a yes:
   `rules --add FILE`, where FILE is what the user's agent reads in every session: `~/.claude/CLAUDE.md`,
   `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.config/opencode/AGENTS.md` or
   `~/.copilot/copilot-instructions.md`. For Cursor, the user pastes them into User Rules.
 - **Daily run.** `schedule on` cleans every day at 04:00 (`--at 13:30` for another time), with the same checks and
   the same lost and found. Only after a yes to exactly this. If the user wanted some kind left alone, add
-  `--skip worktree` or similar here too. If the settings change later, the daily run only looks until someone runs
-  `schedule on` again. It uses its own copy of the script, so run `schedule on` again after an update of this skill.
+  `--skip worktree` or similar here too. If the user named folders, write them under `projects` in the settings file
+  first, one per line. The daily run agrees to the settings of the moment: after a change it only looks, until someone
+  runs `schedule on` again. Do that after an update of this skill too. It keeps the time and the skipped kinds.
 
 ## Other commands
 
 | Command | What it does |
 | --- | --- |
-| `undo` | puts back everything that the last run moved to the lost and found |
+| `undo` | puts back everything that the last run moved to the lost and found. A `hold` and a daily run are runs too. Run it again for the run before. |
 | `held` | shows what is in the lost and found, `--empty` deletes it for good |
 | `settings` | prints the path of the settings file: project folders, protected folders, number of days |
 | `schedule status`, `schedule off` | shows or stops the daily run |
 | `uninstall` | removes the daily run, settings and logs. Do this before the skill is removed. |
 
 "Where did my file go?" Look at its old place, then in `held`, then in the log: the folder `logs` beside the settings
-file has one file per day with every path that was deleted, held or restored.
+file has one file per day with every path that was deleted, held or restored, for 60 days.
 
-To protect a folder, put an empty file named `.do-not-disturb` in it. Nothing in it is touched.
+To protect a folder, put an empty file named `.do-not-disturb` in it. Nothing in it is touched, and no folder around it
+is moved.
 
-Exit code 2 means the script stopped by itself and changed nothing after that point. Its message says why and what
-to do. Do not work around it.
+Exit code 2: the script stopped, and its message says why and what to do. Do not work around it. What it did before that
+is in the log.

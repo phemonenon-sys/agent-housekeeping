@@ -6,7 +6,7 @@
     {
       "name": "housekeeping",
       "source": "./",
-      "description": "Finds and clears what AI coding agents leave on your disk. Shows the list first, asks, and can undo.",
+      "description": "Clears what AI coding agents leave on your disk. Shows the list and asks first. What the next build cannot make again waits 7 days, with undo.",
       "category": "productivity"
     }
   ]
