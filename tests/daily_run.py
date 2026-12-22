@@ -34,6 +34,22 @@ def start_now():
     return hk.tool("sh", "-c", line.split(" ", 5)[5])
 
 
+def cron_too():
+    """Linux without systemd uses cron. Pretend that systemd is missing."""
+    real = hk.tool
+    hk.tool = lambda *command, text=None: (False, "") if command[0] == "systemctl" else real(*command, text=text)
+    real("crontab", "-", text="5 5 * * * true # mine\n")
+    hk.schedule_on(hk.base_folder(), hk.load_settings(hk.base_folder()), "04:30")
+    assert hk.is_scheduled()
+    print(real("crontab", "-l")[1])
+    worked, output = start_now()
+    assert worked, output
+    hk.schedule_off()
+    assert not hk.is_scheduled()
+    assert real("crontab", "-l")[1] == "5 5 * * * true # mine", "the other line in crontab must stay"
+    hk.tool = real
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         sys.exit("This test changes the real scheduler. It runs only on GitHub.")
@@ -59,6 +75,8 @@ def main():
     assert "DONE" in text, "the daily run did not finish"
     run("schedule", "off")
     assert "is off" in run("schedule", "status")
+    if sys.platform == "linux":
+        cron_too()
     run("uninstall", "--yes")
     assert not os.path.exists(hk.base_folder()), os.listdir(hk.base_folder())
 

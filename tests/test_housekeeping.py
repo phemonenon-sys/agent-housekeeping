@@ -493,6 +493,7 @@ class AgentFolders(Sandbox):
         output = self.file("Temp", "claude", "project", "s1", "tasks", "b1.output")
         chat = self.file("home", ".codex", "sessions", "a.jsonl", data=b"x" * 9000)
         self.fresh(output)
+        self.file("Temp", "claude", "project", "s2", "b2.output")  # goes as a session, so not listed twice
         with mock.patch.object(hk, "RUNAWAY", 1), mock.patch.object(hk, "MB", 1), \
                 mock.patch.object(hk, "weight", lambda st: st.st_size):
             found = self.scan()
@@ -691,8 +692,8 @@ class PickedByHand(Sandbox):
         self.git(self.dev, "clone", "-q", first, second)
         self.git(self.dev, "clone", "-q", second, third)
         found = self.scan()
-        self.assertEqual([(c["name"], c["count"]) for c in found["copies"]], [("app", 3)])
-        self.assertNotIn("secret", json.dumps(found))
+        self.assertEqual([(c["name"], len(c["folders"])) for c in found["copies"]], [("app", 3)])
+        self.assertNotIn("secret", json.dumps(found) + hk.render(found, 7))
         self.cli("hold", second)
         self.assertGone(second)
         self.cli("undo")

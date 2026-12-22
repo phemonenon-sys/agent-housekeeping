@@ -910,16 +910,23 @@ class Inspector:
                         self.runaways.append((path, weight(st), self.now - st.st_mtime < 600))
 
     def copies(self):
-        """Clones of one repository: [(name, count, bytes, paths)], the heaviest first."""
+        """Clones of one repository, the heaviest first."""
         groups = {}
         for project in self.projects_seen:
             origin = project.origin()
             if origin:
                 groups.setdefault(origin, []).append(project)
-        found = [("/".join(re.split(r"[/:\\]", origin)[-2 if os.path.isabs(origin) else -1:]), len(group),
-                  sum(p.size for p in group), [p.path for p in sorted(group, key=lambda p: -p.size)])
-                 for origin, group in groups.items() if len(group) > 1]
-        return sorted(found, key=lambda c: -c[2])
+        found = []
+        for origin, group in groups.items():
+            if len(group) > 1:
+                name = "/".join(re.split(r"[/:\\]", origin)[-2 if os.path.isabs(origin) else -1:])
+                found.append({"name": name, "bytes": sum(p.size for p in group), "folders": [
+                    {"path": p.path, "bytes": p.size, "days": self.days(p.last_used())}
+                    for p in sorted(group, key=lambda p: -p.size)]})
+        return sorted(found, key=lambda c: -c["bytes"])
+
+    def days(self, newest):
+        return max(0, round((self.now - newest) / DAY))
 
 
 # ------------------------------------------------------------------ changing things
@@ -1273,15 +1280,15 @@ def is_scheduled():
 
 def look(inspector, kinds):
     """Everything the scan found, as plain data."""
-    started, groups = time.monotonic(), {}
+    started, groups, going = time.monotonic(), {}, set()
     for item in inspector.find():
         if item.kind not in kinds:
             continue
+        going.add(key(item.path))
         group = groups.setdefault(item.kind, {"count": 0, "bytes": 0, "biggest": []})
         group["count"] += 1
         group["bytes"] += item.size
-        group["biggest"].append({"path": item.path, "bytes": item.size,
-                                 "days": round((inspector.now - item.newest) / DAY)})
+        group["biggest"].append({"path": item.path, "bytes": item.size, "days": inspector.days(item.newest)})
         if len(group["biggest"]) > 200:
             group["biggest"] = sorted(group["biggest"], key=lambda b: -b["bytes"])[:50]
     for name, step, part in (("huge agent files", inspector.find_runaways, 0.5), ("caches", inspector.find_places, 1)):
@@ -1298,9 +1305,9 @@ def look(inspector, kinds):
         "seconds": round(time.monotonic() - started),
         "projects": inspector.roots, "temp": inspector.temps, "not_finished": inspector.unfinished,
         "delete": in_kind["delete"], "hold": in_kind["hold"],
-        "copies": [{"name": n, "count": c, "bytes": b, "paths": p} for n, c, b, p in inspector.copies()],
+        "copies": inspector.copies(),
         "runaways": [{"path": p, "bytes": b, "still_growing": g} for p, b, g in
-                     sorted(inspector.runaways, key=lambda r: -r[1])],
+                     sorted(inspector.runaways, key=lambda r: -r[1]) if going.isdisjoint(upward(key(p)))],
         "your_call": [{"name": n, "bytes": b, "advice": a} for n, b, a in
                       sorted(inspector.your_call, key=lambda p: -p[1])],
         "in_use": inspector.warm,
@@ -1338,14 +1345,18 @@ def render(found, hold_days):
     if found["not_finished"]:
         add(f"Time ran out in {' and '.join(found['not_finished'])}, so the real numbers are higher.")
         add("Use --seconds 600 for a full look, or name the folders to look at.")
+    now, later = (sum(g["bytes"] for g in found[what].values()) for what in ("delete", "hold"))
+    if now + later:
+        add("")
+        split = f": {human(now)} at once, {human(later)} after {hold_days} days in the lost and found."
+        add(f"I can clear {human(now + later)}" + (split if later and hold_days else "."))
     if found["delete"]:
-        title("CAN GO NOW", sum(g["bytes"] for g in found["delete"].values()),
-              "Rebuilds itself when you need it again, or git still has it.")
+        title("CAN GO NOW", now, "Rebuilds itself when you need it again, or git still has it.")
         groups(found["delete"])
     if found["hold"]:
         note = f"Old leftovers. They wait {hold_days} days, and `undo` brings them back." if hold_days \
             else "Old leftovers. hold_days is 0, so they are deleted at once."
-        title("GOES TO THE LOST AND FOUND", sum(g["bytes"] for g in found["hold"].values()), note)
+        title("GOES TO THE LOST AND FOUND", later, note)
         groups(found["hold"])
     if not found["delete"] and not found["hold"]:
         add("")
@@ -1353,9 +1364,9 @@ def render(found, hold_days):
     if found["copies"]:
         title("SAME PROJECT, SEVERAL COPIES", 0, "Your call. `hold FOLDER` moves one to the lost and found.")
         for copy in found["copies"][:5]:
-            add(f"  {copy['count']:>7,} {'copies of ' + copy['name']:<50}{human(copy['bytes']):>12}")
-            for path in copy["paths"][:3]:
-                add(f"                    {short(path)}")
+            add(f"  {len(copy['folders']):>7,} {'copies of ' + copy['name']:<50}{human(copy['bytes']):>12}")
+            for item in copy["folders"][:4]:
+                add(f"          {human(item['bytes']):>8}  {short(item['path'])}  ({ago(item['days'])})")
     if found["runaways"]:
         title("HUGE AGENT FILES", sum(r["bytes"] for r in found["runaways"]), "Your call. Stop the agent first.")
         for item in found["runaways"][:5]:
@@ -1371,7 +1382,9 @@ def render(found, hold_days):
         add("Still in use, so left alone: " + ", ".join(
             f"{human(size)} in {KINDS[kind][2]}" for kind, size in found["in_use"].items()))
     if found["kept_count"]:
-        title("OLD, BUT KEPT", 0, f"{found['kept_count']} things, because each one has a reason to stay.")
+        many = found["kept_count"]
+        title("OLD, BUT KEPT", 0, f"{many:,} things. Each one has a reason to stay." if many > 1 else
+              "One thing. It has a reason to stay.")
         for item in found["kept"][:5]:
             add(f"          {short(item['path'])}")
             add(f"              {item['reason']}")

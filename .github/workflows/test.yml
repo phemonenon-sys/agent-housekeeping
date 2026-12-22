@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-24.04, python: "3.9" }
           - { os: ubuntu-latest, python: "3.14" }
           - { os: windows-latest, python: "3.9" }
           - { os: windows-latest, python: "3.14" }
@@ -34,3 +34,11 @@ jobs:
         run: $PY --version && $PY -B -W error::ResourceWarning -m unittest discover -v tests
       - name: Daily run on this system, from switching it on to removing it
         run: $PY -B tests/daily_run.py
+      - name: Picture for the README
+        if: matrix.os == 'macos-latest' && matrix.python != 'system'
+        run: $PY docs/picture.py
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'macos-latest' && matrix.python != 'system'
+        with:
+          name: picture
+          path: docs/scan.svg
