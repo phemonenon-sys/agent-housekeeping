@@ -18,28 +18,32 @@ jobs:
           - { os: ubuntu-latest, python: "3.14" }
           - { os: windows-latest, python: "3.9" }
           - { os: windows-latest, python: "3.14" }
-          - { os: macos-latest, python: "3.14" }
-          - { os: macos-latest, python: system }  # what a Mac has without any installation
+          # A Mac has Python 3.9 without any installation. One job for both, because Mac runners are scarce.
+          - { os: macos-latest, python: "3.14", also: /usr/bin/python3 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
-        if: matrix.python != 'system'
         with:
           python-version: ${{ matrix.python }}
-      - name: Choose Python
-        run: echo "PY=${{ matrix.python == 'system' && '/usr/bin/python3' || 'python' }}" >> "$GITHUB_ENV"
       - name: Unit tests
-        run: $PY --version && $PY -B -W error::ResourceWarning -m unittest discover -v tests
+        run: |
+          for py in python ${{ matrix.also }}; do
+            $py --version
+            $py -B -W error::ResourceWarning -m unittest discover -v tests
+          done
       - name: Real packages from npm, pnpm and yarn
         if: matrix.python == '3.14'
-        run: $PY -B tests/real_packages.py
+        run: python -B tests/real_packages.py
       - name: Daily run on this system, from switching it on to removing it
-        run: $PY -B tests/daily_run.py
+        run: |
+          for py in python ${{ matrix.also }}; do
+            $py -B tests/daily_run.py
+          done
       - name: Picture for the README
         if: matrix.os == 'ubuntu-latest'
-        run: $PY docs/picture.py
+        run: python docs/picture.py
       - uses: actions/upload-artifact@v7
         if: matrix.os == 'ubuntu-latest'
         with:
