@@ -6,7 +6,7 @@
     {
       "name": "housekeeping",
       "source": "./",
-      "description": "Clears what AI coding agents leave on your disk. Shows the list and asks first. What the next build cannot make again waits 7 days, with undo.",
+      "description": "Clears what AI coding agents leave on your disk. Shows the list and asks first. Old worktrees, logs and temp files wait 7 days, with undo.",
       "category": "productivity"
     }
   ]

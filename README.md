@@ -2,12 +2,13 @@
 
 # Agent Housekeeping
 
-Claude Code, Codex, Cursor and the others copy your project, build it, test it, and leave the copy on your disk. Each
-one can hold gigabytes of build output. Nobody deletes them, because no agent knows what the last one left.
+Claude Code, Codex, Cursor and the others copy your project, build it, test it, and leave the copy on your disk. Such a
+copy can hold gigabytes of build output. It stays, because the next agent does not know about it.
 
-Housekeeping is a skill that teaches your agent to clean up. It shows you what was left behind and how big it is. After
-your yes it deletes build output, which the next build makes again. Old sessions, logs and worktrees wait 7 days in a
-lost and found, and `undo` brings them back. Windows, macOS and Linux.
+Housekeeping is a script that your agent runs for you, installed as a skill. It shows you what was left behind and how
+big it is. After your yes it deletes build folders and `node_modules`: the next build or install makes them again. Old
+temp files, logs and finished git worktrees go to a lost and found first, and `undo` puts them back. After 7 days, the
+next clean deletes them. Your chats and your source code are not touched. Windows, macOS and Linux.
 
 ## Get it
 
@@ -81,7 +82,7 @@ Other people found this on their disks:
 | [1,838 half-written git files](https://github.com/openai/codex/issues/50920) in one project | 774 GiB | Deletes them once they are 3 days old. Git never reads them. |
 | [381 failed Codex updates](https://github.com/openai/codex/issues/61570) | 472 GB | Moves them to the lost and found after 7 days. |
 | [Logs of MCP servers](https://github.com/anthropics/claude-code/issues/69427) | 242 GB | Moves logs to the lost and found after 7 days. |
-| [118 copies of one repository](https://github.com/openai/codex/issues/35383), made in 3 days | 202 GB | Deletes Rust builds in them after 3 days and `node_modules` after 30. Lists the copies that are git clones, and moves the ones you pick. |
+| [118 copies of one repository](https://github.com/openai/codex/issues/35383), made in 3 days | 202 GB | Deletes Rust builds in them after 3 days and `node_modules` after 30. Lists the copies that are git clones, and moves the ones you pick, if nothing in them would be lost. |
 | [27 forgotten worktrees](https://github.com/anthropics/claude-code/issues/63087) | 80 GB | Moves the ones where all work is committed to the lost and found. |
 
 Agents do clear some of this themselves. Claude Code deletes old session files after 30 days, and Codex keeps its last
@@ -99,7 +100,7 @@ Your agent runs a script and talks to you. The script decides what may go, not t
 | --- | --- | --- |
 | **Deleted** | | |
 | Rust build folders, with the programs in them | Cargo's own tag file is in it, and there is a `Cargo.toml` for it | 3 days |
-| `node_modules` | a package manager made it, its lockfile is beside it, nobody edited a package by hand | 30 days, with the whole project |
+| `node_modules` | npm, pnpm or yarn made it, the lockfile is beside it, nobody edited a package by hand | 30 days, with the whole project. 7 days in a finished agent worktree |
 | pytest, mypy and ruff caches | the tool's tag file is in it | 3 days |
 | `tmp_pack_*` files in `.git` | they are git's own unfinished files, which git never reads | 3 days |
 | **Lost and found** | | |
@@ -109,8 +110,8 @@ Your agent runs a script and talks to you. The script decides what may go, not t
 | Rust build folders without a project, WSL crash dumps | | 3 days |
 | On Windows, everything else in the temp folder | no git repository in it, no program at work in it | 7 days |
 
-In a worktree, folders that git ignores and that are called `build`, `dist`, `out`, `.venv` or similar count as build
-output, whatever is in them. They wait in the lost and found with the worktree.
+In a worktree or a project copy, folders that git ignores and that are called `build`, `dist`, `out`, `.venv` or similar
+count as build output, whatever is in them. They wait in the lost and found with the rest of it.
 
 It never touches your chats or your agents' memory and settings, and it leaves the source code in your project folders
 alone. What is committed to git stays, whatever it is called. What the script cannot read or check stays too. The report
@@ -121,11 +122,12 @@ On Windows, do not keep your own work in the temp folder. Old things there are m
 
 **Where it looks:** in the project folders that Claude Code, Codex, Cursor, VS Code and Windsurf remember, in copies
 beside them such as `app-test` beside `app`, in the folders where agents keep worktrees and logs, and in the temp
-folder. For other places, name them: `scan "D:\work"`.
+folder. If your projects are somewhere else, name the folder for `scan` and for `clean`: `scan "D:\work"`. It then looks
+there instead of in the remembered folders.
 
-**When you get the space:** for deleted things at once. The lost and found still takes up space, until the first clean
-after 7 days deletes what is in it. If your disk is full now, look through the list and run `held --empty`. Things from
-another disk wait on that disk, in a folder named `.housekeeping-held`.
+**When you get the space:** for deleted things at once. What is in the lost and found still takes up space. After 7 days,
+the next clean deletes it. If your disk is full now, look through `held --all` and run `held --empty`. Things from
+another disk wait on that disk, in a folder whose name starts with `.housekeeping-held`.
 
 Every path that was deleted, moved or put back is in a log in `.housekeeping/logs` in your home folder, for 60 days.
 
@@ -146,8 +148,8 @@ Your agent runs these for you. You can also say `/housekeeping undo`, or run the
 scan                   look, change nothing
 clean                  show the report, ask, clean
 undo                   put back everything the last run moved away, again for the run before
-held                   what is in the lost and found, --empty deletes it now
-hold FOLDER ...        move project copies there, after a check that everything in them is pushed
+held                   what is in the lost and found: --all shows everything, --empty deletes it now
+hold FOLDER ...        move project copies there, if a server or another folder has all work in them
 rules --add FILE       add the house rules to a file, --remove takes them out again
 schedule on|off        the daily run
 settings               where the settings file is: days, project folders, protected folders
@@ -167,6 +169,10 @@ uninstall              remove the daily run, settings and logs
 **Can it hurt an agent that is working right now?** It leaves alone what changed in the last days, and folders in which a
 program has a file open or is running.
 
+**What can it get wrong?** It does not ask your git server. A commit counts as saved there when your last `git fetch` or
+`git push` says so. An edit in `node_modules` that somebody made right after an installation, and before another one,
+looks like a part of the installation. And on Windows it cannot know which old files in the temp folder are yours.
+
 **My disk fills up faster than that.** Set `temp_idle_days = 1` in the settings. This counts for agent sessions and logs,
 and on Windows for everything in the temp folder.
 
@@ -185,8 +191,8 @@ or `held --empty`. Run `uninstall`. Then `npx skills remove housekeeping -g -y`,
 
 [![test](https://github.com/phemonenon-sys/agent-housekeeping/actions/workflows/test.yml/badge.svg)](https://github.com/phemonenon-sys/agent-housekeeping/actions/workflows/test.yml)
 
-Version 1.0.0, and new. Every change is tested on Windows, macOS and Linux with Python 3.9 and 3.14. The test also
-switches the daily run on, lets the system start it, and removes it again. If the script offers something that should
+Version 1.0.0, and new. Every change is tested on Windows, macOS and Linux with Python 3.9 and 3.14. The tests also
+install real packages with npm, pnpm and yarn, switch the daily run on, let the system start it, and remove it again. If the script offers something that should
 stay, please [open an issue](https://github.com/phemonenon-sys/agent-housekeeping/issues). That is the kind of bug I
 want to hear about first.
 

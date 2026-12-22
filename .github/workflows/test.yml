@@ -32,6 +32,9 @@ jobs:
         run: echo "PY=${{ matrix.python == 'system' && '/usr/bin/python3' || 'python' }}" >> "$GITHUB_ENV"
       - name: Unit tests
         run: $PY --version && $PY -B -W error::ResourceWarning -m unittest discover -v tests
+      - name: Real packages from npm, pnpm and yarn
+        if: matrix.python == '3.14'
+        run: $PY -B tests/real_packages.py
       - name: Daily run on this system, from switching it on to removing it
         run: $PY -B tests/daily_run.py
       - name: Picture for the README

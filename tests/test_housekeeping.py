@@ -90,10 +90,27 @@ class Sandbox(unittest.TestCase):
         self.file(*parts, "package.json", data=b'{"name": "app"}')
         if lock:
             self.file(*parts, lock)
-        self.file(*parts, "node_modules", ".package-lock.json")
-        self.file(*parts, "node_modules", "left-pad", "package.json")
+        self.file(*parts, "node_modules", "left-pad", "package.json", data=b'{"name": "left-pad"}')
         self.file(*parts, "node_modules", "left-pad", "index.js", data=b"x" * 5000)
+        self.file(*parts, "node_modules", ".package-lock.json")  # npm writes it last
         return os.path.join(self.top, *parts, "node_modules")
+
+    @staticmethod
+    def edited(path, seconds):
+        """As if somebody had saved this file so many seconds after it was made."""
+        os.utime(path, (time.time() + seconds,) * 2)
+        return path
+
+    def commit(self, folder, name="new.py", text="new"):
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        self.git(folder, "add", ".")
+        self.git(folder, "commit", "-qm", f"add {name}")
+
+    def clone(self, name, source="app"):
+        path = os.path.join(self.dev, name)
+        self.git(self.dev, "clone", "-q", os.path.join(self.dev, source), path)
+        return path
 
     def git(self, folder, *args):
         who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main",
@@ -118,6 +135,15 @@ class Sandbox(unittest.TestCase):
             self.repo("dev", "app")
         path = os.path.join(repo, ".claude", "worktrees", name)
         self.git(repo, "worktree", "add", "-q", *(args or ("-b", name)), path)
+        return path
+
+    def link(self, target, *parts):
+        path = os.path.join(self.top, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if WINDOWS:
+            subprocess.run(["cmd", "/c", "mklink", "/J", path, target], capture_output=True, check=True)
+        else:
+            os.symlink(target, path)
         return path
 
     # ---- running
@@ -215,6 +241,7 @@ class BuildFolders(Sandbox):
         self.clean()
         self.assertKept(no_lock, by_hand)
         self.assertEqual(self.reason(no_lock), "has no lockfile to rebuild it from")
+        self.assertIn("was not made by npm", self.reason(os.path.dirname(by_hand)))
 
     def test_node_modules_deeper_down_needs_its_own_lockfile(self):
         top = self.modules("dev", "mono")
@@ -232,6 +259,41 @@ class BuildFolders(Sandbox):
         self.assertKept(path)
         self.assertIn("changed after", self.reason(path))
         self.assertGone(cached)
+
+    def test_an_edit_right_after_the_installation(self):
+        for name, file, seconds in (("a", "index.js", 20), ("b", "index.js", 1800), ("c", "package.json", 600)):
+            with self.subTest(file=file, seconds=seconds):
+                path = self.modules("dev", name)
+                self.edited(os.path.join(path, "left-pad", file), seconds)
+                self.clean()
+                self.assertKept(path)
+                self.assertIn("changed after", self.reason(path))
+
+    def test_an_edit_between_two_installations(self):
+        path = self.modules("dev", "app")
+        self.edited(os.path.join(path, "left-pad", "index.js"), 1800)
+        self.edited(os.path.join(path, ".package-lock.json"), 3000)
+        self.clean()
+        self.assertKept(path)
+
+    def test_what_an_installation_writes_itself_is_no_edit(self):
+        own, project = self.modules("dev", "own"), self.modules("dev", "project")
+        self.file("dev", "own", "node_modules", "left-pad", "package.json", data=b'{"scripts": {"install": "make"}}')
+        self.file("dev", "project", "package.json", data=b'{"scripts": {"postinstall": "patch-package"}}')
+        for path in (own, project):
+            self.edited(os.path.join(path, "left-pad", "index.js"), 1200)
+        later = self.modules("dev", "later")
+        self.edited(self.file("dev", "later", "node_modules", "left-pad", "node_modules", ".bin", "x.cmd"), 9000)
+        self.clean()
+        self.assertGone(own, project, later)
+
+    def test_packages_that_were_copied_after_the_proof_are_not_edited(self):
+        def file(date):
+            return mock.Mock(st_mtime=date, st_nlink=1)
+        edited = functools.partial(hk.Inspector.was_edited, scripts=False)
+        self.assertFalse(edited(file(1000), 1000, (1000, self.dev), 900))
+        self.assertTrue(edited(file(1000), 1000, (950, self.dev), 960))
+        self.assertTrue(edited(file(1000), 1000, (800, self.dev), 700))
 
     def test_an_edit_is_seen_after_a_later_install_and_with_pnpm(self):
         npm, pnpm = self.modules("dev", "npm"), self.modules("dev", "pnpm")
@@ -395,7 +457,7 @@ class Worktrees(Sandbox):
         self.assertEqual(self.git(path, "status", "--porcelain"), "")
 
     def test_what_hides_in_a_build_folder(self):
-        for name, words in (("repo", "git repository"), ("sign", hk.SIGN), ("env", "only exists here")):
+        for name, words in (("repo", "git repository"), ("sign", hk.SIGN), ("env", "only exist here")):
             path = self.worktree(name)
             inside = ("dev", "app", ".claude", "worktrees", name)
             if name == "repo":
@@ -485,7 +547,7 @@ class Worktrees(Sandbox):
     def test_a_folder_that_is_only_called_out(self):
         path = self.worktree()
         self.file("dev", "app", ".claude", "worktrees", "fix", "out", "results.sqlite")
-        self.stays(path, "only exists here: out/results.sqlite")
+        self.stays(path, "only exist here: out/results.sqlite")
 
     def test_a_build_folder_that_is_ignored_with_a_star(self):
         path = self.worktree()
@@ -530,6 +592,21 @@ class Worktrees(Sandbox):
         self.assertKept(path)
         self.assertEqual(len(self.failed), 1)
 
+    def test_a_commit_before_the_second_try(self):
+        path, real, tries = self.worktree(), hk.LostAndFound.put, []
+
+        def busy_once(shelf, item, *more):
+            tries.append(item.path)
+            if len(tries) > 1:
+                return real(shelf, item, *more)
+            self.commit(path)
+            self.fresh(os.path.join(path, "new.py"))
+            return "in use or locked: just now"
+        with mock.patch.object(hk.LostAndFound, "put", busy_once):
+            self.clean()
+        self.assertKept(path)
+        self.assertEqual(tries, [path])
+
     def test_files_that_git_stores_in_a_changed_form(self):
         path = self.worktree()
         self.file("dev", "app", ".claude", "worktrees", "fix", ".gitattributes", data=b"*.ipynb filter=strip\n")
@@ -539,6 +616,97 @@ class Worktrees(Sandbox):
         self.git(path, "commit", "-qm", "notebook")
         self.clean()
         self.assertKept(path)
+
+    def test_node_modules_that_nobody_can_name_goes_with_the_worktree(self):
+        path = self.worktree()
+        self.file("dev", "app", ".claude", "worktrees", "fix", "packages", "a", "node_modules", ".bin", "tsc.cmd")
+        self.clean()
+        self.assertIsNone(self.reason(path))
+        self.assertGone(path)
+
+    def test_a_link_to_the_node_modules_of_the_project(self):
+        path = self.worktree()
+        real = self.file("dev", "app", "node_modules", "left-pad", "index.js")
+        self.link(os.path.dirname(os.path.dirname(real)), "dev", "app", ".claude", "worktrees", "fix", "node_modules")
+        self.clean()
+        self.assertIsNone(self.reason(path))
+        self.assertGone(path)
+        self.assertKept(real)
+
+    def test_the_steps_of_a_rebase_do_not_keep_it(self):
+        path = self.worktree()
+        self.commit(path, "a.py")
+        self.commit(path, "main.py", "one")
+        self.commit(os.path.join(self.dev, "app"), "main.py", "two")
+        with self.assertRaises(AssertionError):  # a conflict
+            self.git(path, "rebase", "main")
+        self.git(path, "rebase", "--abort")
+        self.clean()
+        self.assertIsNone(self.reason(path))
+        self.assertGone(path)
+
+    def test_an_amended_commit_that_got_a_branch_later(self):
+        path = self.worktree("fix", "--detach")
+        self.commit(path)
+        self.git(path, "commit", "-q", "--amend", "-m", "better words")
+        self.git(path, "switch", "-qc", "feature")
+        self.clean()
+        self.assertGone(path)
+
+    def test_a_commit_that_was_fetched_from_a_folder(self):
+        path = self.worktree("fix", "--detach")
+        other = self.clone("other")
+        self.commit(other)
+        self.git(path, "fetch", "-q", other, "main")
+        self.git(path, "checkout", "-q", "FETCH_HEAD")
+        self.stays(path, "on no branch")
+        fetched = os.path.join(self.dev, "app", ".git", "worktrees", "fix", "FETCH_HEAD")
+        with open(fetched, encoding="utf-8") as fh:
+            commit = fh.read().split()[0]
+        with open(fetched, "w", encoding="utf-8") as fh:
+            fh.write(f"{commit}\t\t'refs/pull/5/head' of https://example.com/me/app\n")
+        self.clean()
+        self.assertGone(path)
+
+    def test_a_git_format_that_it_cannot_read(self):
+        path = self.worktree()
+        self.folder("dev", "app", ".git", "reftable")
+        self.stays(path, "new git format")
+
+    def test_ignored_folders_that_the_project_has_too(self):
+        path = self.worktree()
+        inside = ("dev", "app", ".claude", "worktrees", "fix")
+        self.file(*inside, ".gitignore", data=b"certs/\n*.tsbuildinfo\nobj/\nbin/\n")
+        self.file(*inside, "src", "app.csproj")
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-qm", "ignore more")
+        for place in (("dev", "app"), inside):
+            self.file(*place, "certs", "own", "a.pem", data=b"key")
+        for name in ("tsconfig.tsbuildinfo", "src/obj/x.dll", "src/bin/x.dll"):
+            self.file(*inside, *name.split("/"))
+        other = self.file(*inside, "certs", "own", "b.pem")
+        self.stays(path, "only exist here: certs")
+        os.remove(other)
+        self.clean()
+        self.assertIsNone(self.reason(path))
+        self.assertGone(path)
+
+    def test_the_project_of_a_worktree_is_gone(self):
+        path = self.worktree()
+        os.rename(os.path.join(self.dev, "app", ".git"), os.path.join(self.dev, "app", "git"))
+        self.stays(path, "no longer there")
+
+    def test_a_worktree_that_is_left_out_keeps_its_node_modules(self):
+        path = self.worktree()
+        modules = self.modules("dev", "app", ".claude", "worktrees", "fix")
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-qm", "package")
+        self.fresh(os.path.join(path, "main.py"), days=10)
+        self.git(path, "add", ".")
+        self.clean(kinds=set(hk.KINDS) - {"worktree"})
+        self.assertKept(modules)
+        self.clean()
+        self.assertGone(path)
 
     def test_changed_file(self):
         path = self.worktree()
@@ -553,13 +721,13 @@ class Worktrees(Sandbox):
     def test_ignored_file_that_exists_only_here(self):
         path = self.worktree()
         self.file("dev", "app", ".claude", "worktrees", "fix", "data.sqlite")
-        self.stays(path, "only exists here: data.sqlite")
+        self.stays(path, "only exist here: data.sqlite")
 
     def test_env_file_that_was_changed_here(self):
         path = self.worktree()
         self.file("dev", "app", ".env", data=b"KEY=1")
         self.file("dev", "app", ".claude", "worktrees", "fix", ".env", data=b"KEY=2")
-        self.stays(path, "only exists here: .env")
+        self.stays(path, "only exist here: .env")
 
     def test_env_file_that_is_a_copy_does_not_keep_it(self):
         path = self.worktree()
@@ -590,7 +758,7 @@ class Worktrees(Sandbox):
         path = self.worktree()
         self.git(path, "update-index", "--skip-worktree", "main.py")
         self.file("dev", "app", ".claude", "worktrees", "fix", "main.py", data=b"hidden work")
-        self.stays(path, "told to ignore changes in main.py")
+        self.stays(path, "told to ignore changes: main.py")
 
     def test_recent(self):
         path = self.worktree()
@@ -769,15 +937,6 @@ class AgentFolders(Sandbox):
 
 
 class Safety(Sandbox):
-    def link(self, target, *parts):
-        path = os.path.join(self.top, *parts)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if WINDOWS:
-            subprocess.run(["cmd", "/c", "mklink", "/J", path, target], capture_output=True, check=True)
-        else:
-            os.symlink(target, path)
-        return path
-
     def test_links_are_not_followed(self):
         outside = self.cargo("outside", "target")
         treasure = self.file("outside", "treasure.txt")
@@ -918,7 +1077,7 @@ class LostAndFound(Sandbox):
     def test_undo_does_not_overwrite(self):
         self.clean()
         self.file("Temp", "claude", "project", "s1", "new")
-        self.assertIn("something new is there", self.cli("undo"))
+        self.assertIn("there is a new", self.cli("undo"))
         self.assertGone(os.path.join(self.path, "x"))
         self.assertEqual(len(hk.LostAndFound(self.base).entries()), 1)
 
@@ -954,7 +1113,7 @@ class LostAndFound(Sandbox):
         def other_disk(path, *args, **kwargs):
             result = real(path, *args, **kwargs)
             if str(path).endswith("held"):
-                return mock.Mock(st_dev=-1)
+                return mock.Mock(st_dev=-1, st_mode=result.st_mode)
             return result
         with mock.patch.object(hk.os, "stat", other_disk):
             self.clean()
@@ -967,7 +1126,7 @@ class LostAndFound(Sandbox):
 
     def on_other_disk(self):
         real = os.stat
-        return mock.patch.object(hk.os, "stat", lambda path, *a, **k: mock.Mock(st_dev=-1)
+        return mock.patch.object(hk.os, "stat", lambda path, *a, **k: mock.Mock(st_dev=-1, st_mode=stat.S_IFDIR)
                                  if str(path) == os.path.join(self.base, "held") else real(path, *a, **k))
 
     def test_other_disk_with_projects(self):
@@ -1010,19 +1169,24 @@ class LostAndFound(Sandbox):
 
     @unittest.skipIf(hk.MAC, "macOS does not run a copy of a system program")
     def test_a_running_program(self):
-        program = os.path.join(self.path, "wait.exe")
-        shutil.copy(shutil.which("ping" if WINDOWS else "sleep"), program)
-        build = os.path.join(self.cargo("dev", "app", "target"), "debug", "app.exe")
-        shutil.copy(program, build)
-        running = [subprocess.Popen([p, *(("-n", "60", "127.0.0.1") if WINDOWS else ("60",))],
-                                    stdout=subprocess.DEVNULL, cwd=self.top) for p in (program, build)]
+        programs = [os.path.join(self.path, "wait.exe"),
+                    os.path.join(self.cargo("dev", "app", "target"), "debug", "app.exe"),
+                    os.path.join(self.folder("Temp", "claude", "project", "s2"), "read-only.exe")]
+        if WINDOWS:
+            programs.append(os.path.join(self.temp, "alone.exe"))
+        for program in programs:
+            shutil.copy(shutil.which("ping" if WINDOWS else "bash"), program)
+        os.chmod(programs[2], stat.S_IREAD | stat.S_IEXEC)
+        running = [subprocess.Popen([p, *(("-n", "60", "127.0.0.1") if WINDOWS else ("-c", "read x"))],
+                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, cwd=self.top) for p in programs]
         try:
             self.clean()
-            self.assertKept(program, build, os.path.join(self.dev, "app", "target", "debug", "deps", "app.rlib"))
+            self.assertKept(*programs, os.path.join(self.dev, "app", "target", "debug", "deps", "app.rlib"))
+            self.assertFalse(os.access(programs[2], os.W_OK) and WINDOWS)  # still read-only
         finally:
             for process in running:
                 process.kill()
-                process.wait()
+                process.communicate()
 
     def test_what_cannot_go_back_does_not_block_older_runs(self):
         self.clean()
@@ -1033,6 +1197,75 @@ class LostAndFound(Sandbox):
         self.assertIn("Put back 1", text)
         self.assertIn(f"Not put back: {second}", text)
         self.assertKept(self.path)
+
+    def test_what_was_in_a_folder_waits_for_the_folder(self):
+        copy = os.path.dirname(self.file("dev", "copy", "main.py"))
+        inner = self.cargo("dev", "copy", "old", "target")
+        os.remove(os.path.join(copy, "old", "Cargo.toml"))
+        self.clean()
+        self.assertGone(inner)
+        with mock.patch.object(hk.time, "time", lambda: NOW + 1):
+            self.cli("hold", copy, "--even-unsaved")
+        real = os.rename
+
+        def locked(old, new):
+            if new == hk.long(copy):
+                raise PermissionError(13, "Access is denied")
+            real(old, new)
+        with mock.patch.object(hk.os, "rename", locked):
+            self.assertIn("has to go back first", self.cli("undo"))
+        self.assertGone(copy)
+        self.cli("undo")
+        self.cli("undo")
+        self.assertKept(copy, inner)
+
+    def test_the_branch_was_checked_out_again(self):
+        path, repo = self.worktree(), os.path.join(self.dev, "app")
+        self.clean()
+        self.git(repo, "switch", "-q", "fix")
+        self.assertIn("checked out somewhere else", self.cli("undo"))
+        self.git(repo, "switch", "-q", "main")
+        self.cli("undo")
+        self.assertKept(path)
+
+    def test_git_uses_the_name_of_a_worktree_again(self):
+        path, repo = self.worktree(), os.path.join(self.dev, "app")
+        self.clean()
+        self.git(repo, "worktree", "add", "-q", "-b", "other", os.path.join(self.dev, "z", "fix"))
+        self.assertIn(os.path.join(".git", "worktrees", "fix"), self.cli("undo"))
+        self.assertGone(path)
+
+    def test_a_record_that_could_not_be_deleted_is_not_forgotten(self):
+        self.worktree()
+        self.clean()
+        real = hk.remove
+        with mock.patch.object(hk, "remove", lambda p: "locked" if p.endswith("record") else real(p)):
+            self.assertIn("git-record (locked)", self.cli("held", "--empty", code=1))
+        self.assertIn("1 thing in", self.cli("held"))
+        self.assertIn("partly deleted", self.cli("undo"))
+        self.cli("held", "--empty")
+        self.assertEqual(os.listdir(os.path.join(self.base, "held")), [])
+
+    def test_a_move_that_fails_leaves_nothing_behind(self):
+        with mock.patch.object(hk.LostAndFound, "move", side_effect=PermissionError(13, "Access is denied")):
+            self.clean()
+        self.assertKept(self.path)
+        self.assertEqual(os.listdir(os.path.join(self.base, "held")), [])
+
+    def test_a_lost_and_found_that_was_deleted_is_forgotten(self):
+        with self.on_other_disk():
+            self.clean()
+        self.assertEqual(len(hk.LostAndFound(self.base).here()), 1)
+        self.file("Temp", "something.txt")
+        shutil.rmtree(next(os.path.join(self.temp, n) for n in os.listdir(self.temp) if n.startswith(hk.HELD)))
+        self.assertEqual(hk.LostAndFound(self.base).entries(), [])
+
+    def test_everything_that_is_held_can_be_seen(self):
+        for number in range(25):
+            self.file("Temp", "claude", "project", f"t{number}", "x")
+        self.clean()
+        self.assertIn("and 6 smaller ones", self.cli("held"))
+        self.assertEqual(self.cli("held", "--all").count("days left"), 26)
 
     def test_a_delete_that_stops_half_way_is_tried_again(self):
         self.clean()
@@ -1109,11 +1342,10 @@ class PickedByHand(Sandbox):
         found = self.scan()
         self.assertEqual([(c["name"], len(c["folders"])) for c in found["copies"]], [("app", 3)])
         self.assertNotIn("secret", json.dumps(found) + hk.render(found, 7))
-        self.assertIn("goes too", self.cli("hold", second, third, code=2))
-        self.cli("hold", second)
-        self.assertGone(second)
+        self.cli("hold", second, third)  # `app` has everything that is in them
+        self.assertGone(second, third)
         self.cli("undo")
-        self.assertKept(second)
+        self.assertKept(second, third)
 
     def test_unsaved_work_is_not_moved(self):
         first = self.repo("dev", "app")
@@ -1127,6 +1359,109 @@ class PickedByHand(Sandbox):
         self.assertKept(copy)
         self.cli("hold", copy, "--even-unsaved")
         self.assertGone(copy)
+
+    def lost(self, *folders):
+        """What `hold` says would be lost. Nothing moves."""
+        text = self.cli("hold", *folders, code=2)
+        self.assertIn("Nothing was moved", text)
+        self.assertKept(*folders)
+        return text
+
+    def test_commits_that_only_a_tag_or_a_log_knows(self):
+        self.repo("dev", "app")
+        tagged, logged = self.clone("tagged"), self.clone("logged")
+        for path in (tagged, logged):
+            self.git(path, "checkout", "-q", "--detach")
+            self.commit(path, f"{os.path.basename(path)}.py")
+        self.git(tagged, "tag", "keep-this")
+        for path in (tagged, logged):
+            self.git(path, "checkout", "-q", "main")
+            self.assertRegex(self.lost(path), r"a commit that is saved nowhere else: \w+ add " + os.path.basename(path))
+        text = self.cli("hold", logged, "--even-unsaved")
+        self.assertIn("add logged.py", text)
+        self.assertIn("after 7 days deletes it for good", text)
+
+    def test_the_folder_it_was_cloned_from_is_gone(self):
+        first = self.repo("dev", "app")
+        copy = self.clone("copy")
+        self.assertIn("nowhere else", self.lost(first, copy))
+        self.cli("hold", first, "--even-unsaved")
+        self.assertIn("nowhere else", self.lost(copy))
+        self.cli("undo")
+        self.git(copy, "remote", "set-url", "origin", "../app")  # a path, too
+        self.git(copy, "commit", "-q", "--allow-empty", "-m", "more")
+        self.git(copy, "push", "-q", "origin", "main:feature")
+        self.cli("hold", copy)
+        self.assertGone(copy)
+
+    def test_a_copy_does_not_count_as_its_own_origin(self):
+        self.repo("dev", "app")
+        copy = self.clone("copy")
+        self.commit(copy)
+        self.link(copy, "elsewhere", "link")
+        self.git(copy, "remote", "set-url", "origin", os.path.join(self.top, "elsewhere", "link"))
+        self.git(copy, "fetch", "-q")
+        self.assertIn("saved nowhere else", self.lost(copy))
+
+    def test_what_another_copy_has_is_saved(self):
+        first = self.repo("dev", "app")
+        self.git(first, "tag", "v1")
+        self.commit(first)
+        one, two = self.clone("one"), self.clone("two")
+        self.file("dev", "one", ".env", data=b"KEY=1")
+        for path in (first, one, two):
+            if path != first:
+                self.git(path, "remote", "remove", "origin")
+            self.git(path, "remote", "add", "origin", "https://example.com/me/app.git")
+        self.assertIn("only exist here: .env", self.lost(one))
+        self.file("dev", "app", ".env", data=b"KEY=1")
+        self.cli("hold", one)
+        self.assertGone(one)
+        self.commit(two, "more.py")
+        self.assertIn("a commit that is saved nowhere else", self.lost(two))
+        self.git(two, "update-ref", "refs/remotes/origin/main", "HEAD")  # as after a push
+        self.git(two, "commit", "-q", "--amend", "-m", "again")
+        self.git(two, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.cli("hold", two)
+        self.assertGone(two)
+
+    def test_everything_that_would_be_lost_is_named(self):
+        self.repo("dev", "app")
+        one, two = self.clone("one"), self.clone("two")
+        self.file("dev", "one", ".env")
+        self.file("dev", "one", "work.sqlite")
+        self.commit(two)
+        self.file("dev", "two", "idea.md")
+        self.git(two, "stash", "-qu")
+        text = self.lost(one, two)
+        for words in (".env, work.sqlite", "add new.py", "stashed changes"):
+            self.assertIn(words, text)
+
+    def test_a_copy_with_worktrees_of_its_own(self):
+        self.repo("dev", "app")
+        copy = self.clone("copy")
+        inner = os.path.join(copy, ".claude", "worktrees", "w")
+        self.git(copy, "worktree", "add", "-q", "-b", "w", inner)
+        self.cli("hold", copy)
+        self.assertGone(copy)
+        self.cli("undo")
+        self.assertEqual(self.git(inner, "status", "--porcelain"), "")
+        self.commit(inner)
+        self.assertIn("add new.py", self.lost(copy))
+
+    def test_a_worktree_of_another_repository_inside(self):
+        repo, path = self.repo("dev", "app"), os.path.join(self.dev, "wt")
+        self.git(repo, "worktree", "add", "-q", "-b", "a", path)
+        self.git(repo, "worktree", "add", "-q", "-b", "b", os.path.join(path, "node_modules", "v"))
+        self.assertIn("worktree of another repository", self.cli("hold", path, "--even-unsaved", code=2))
+        self.assertKept(path)
+
+    def test_a_folder_that_the_settings_name(self):
+        self.repo("dev", "app")
+        copy = self.clone("copy")
+        self.file("home", ".housekeeping", "settings.ini", data=f"[housekeeping]\nprojects =\n{copy}\n".encode())
+        self.assertIn("under `projects`", self.cli("hold", copy, code=2))
+        self.assertKept(copy)
 
     def test_work_that_is_easy_to_miss(self):
         first = self.repo("dev", "app")
@@ -1148,7 +1483,7 @@ class PickedByHand(Sandbox):
         nested = copy("nested")
         self.git(nested, "worktree", "add", "-q", "-b", "w", os.path.join(nested, "node_modules", "w"))
         self.file("dev", "nested", "node_modules", "w", "new.py")
-        for path, words in ((loose, "nowhere else"), (env, "only exists here: .env"), (signed, hk.SIGN),
+        for path, words in ((loose, "nowhere else"), (env, "only exist here: .env"), (signed, hk.SIGN),
                             (around, "not a git repository"), (plain, "not a git repository"),
                             (nested, "not committed")):
             self.assertIn(words, self.cli("hold", path, code=2))
@@ -1333,7 +1668,9 @@ class CommandLine(Sandbox):
             with mock.patch.object(hk, "tool", lambda *a, **k: (True, "")), \
                     mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": os.path.join(self.dev, "claude")}):
                 self.cli("schedule", "on", "--skip", "cargo")
-            del os.environ["CLAUDE_CONFIG_DIR"]
+            with mock.patch.object(hk, "tool", lambda *a, **k: (True, "")):
+                os.environ["CLAUDE_CONFIG_DIR"] = ""
+                self.assertIn("with CLAUDE_CONFIG_DIR=", self.cli("schedule", "on"))
             self.cli("clean", "--daily")
         self.assertKept(build, chat)
         self.assertGone(modules)
