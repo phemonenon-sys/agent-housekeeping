@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 924 1016" width="924" height="1016" role="img" aria-label="Report of a housekeeping scan">
-<rect width="924" height="1016" rx="10" fill="#14171c"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 915 1016" width="915" height="1016" role="img" aria-label="Report of a housekeeping scan">
+<rect width="915" height="1016" rx="10" fill="#14171c"/>
 <circle cx="24" cy="22" r="6" fill="#ec6a5e"/>
 <circle cx="44" cy="22" r="6" fill="#f4bf4f"/>
 <circle cx="64" cy="22" r="6" fill="#61c554"/>
@@ -9,7 +9,7 @@
 <text x="28" y="120" fill="#c9d1d9" style="white-space:pre" textLength="320">Your disk has 9.0 GB free of 994.0 GB.</text>
 <text x="28" y="160" fill="#c9d1d9" style="white-space:pre" textLength="607">I can clear 48.3 GB: 38.6 GB at once, 9.7 GB through the lost and found.</text>
 <text x="28" y="200" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="607">CAN GO NOW                                                       38.6 GB</text>
-<text x="28" y="220" fill="#8b949e" style="white-space:pre" textLength="868">  Deleted for good. The next build or install makes these again. Git never reads its unfinished files.</text>
+<text x="28" y="220" fill="#8b949e" style="white-space:pre" textLength="860">  Deleted for good. The next build or install makes these again. Git never reads its unfinished files.</text>
 <text x="28" y="240" fill="#c9d1d9" style="white-space:pre" textLength="607">        5 Rust build folders                                     30.1 GB</text>
 <text x="28" y="260" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="481">            6.6 GB  ~/dev/shop-copy/target  (12 days ago)</text>
 <text x="28" y="280" fill="#f2c14e" font-weight="700" style="white-space:pre" textLength="540">            6.3 GB  ~/dev/shop-test-round2/target  (26 days ago)</text>
